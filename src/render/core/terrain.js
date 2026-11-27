@@ -72,24 +72,33 @@ export function createTerrain(THREE, env) {
     uDetail: { value: env.detailTexture },
     uDetailMix: { value: 0.5 },
     uInvMap: { value: 1 / 4096 },
+    uContour: { value: 1 },
   };
 
   function patchShader(shader) {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vTerrainXZ;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvTerrainXZ = transformed.xz;');
+      .replace('#include <common>', '#include <common>\nvarying vec2 vTerrainXZ; varying float vTerrainY;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvTerrainXZ = transformed.xz; vTerrainY = transformed.y;');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', [
         '#include <common>',
         'uniform sampler2D uOverlay; uniform sampler2D uDetail;',
         'uniform float uOverlayMix; uniform float uGrid; uniform float uDetailMix; uniform float uInvMap;',
-        'varying vec2 vTerrainXZ;',
+        'varying vec2 vTerrainXZ; varying float vTerrainY; uniform float uContour;',
       ].join('\n'))
       .replace('#include <color_fragment>', [
         '#include <color_fragment>',
         'float dt = texture2D(uDetail, vTerrainXZ * 0.0213).r + texture2D(uDetail, vTerrainXZ * 0.0031).g - 1.0;',
         'diffuseColor.rgb *= 1.0 + dt * uDetailMix;',
+        'if (uContour > 0.0) {',
+        '  float cw = max(fwidth(vTerrainY), 1e-4);',
+        '  float c1 = vTerrainY / 10.0; float c5 = vTerrainY / 50.0;',
+        '  float l1 = 1.0 - smoothstep(0.0, 1.2, abs(fract(c1 - 0.5) - 0.5) * 10.0 / cw);',
+        '  float l5 = 1.0 - smoothstep(0.0, 2.2, abs(fract(c5 - 0.5) - 0.5) * 50.0 / cw);',
+        '  float fade = clamp(1.0 - cw * 0.35, 0.0, 1.0);',
+        '  diffuseColor.rgb *= 1.0 - uContour * max(l1 * 0.22 * fade, l5 * 0.42);',
+        '}',
         'if (uOverlayMix > 0.0) {',
         '  vec4 ov = texture2D(uOverlay, vTerrainXZ * uInvMap);',
         '  diffuseColor.rgb = mix(diffuseColor.rgb, ov.rgb, ov.a * uOverlayMix);',
@@ -189,9 +198,11 @@ export function createTerrain(THREE, env) {
       r += (c[0] - r) * m; g += (c[1] - g) * m; b += (c[2] - b) * m;
     }
 
-    let up = h / 160; if (up < 0) up = 0; else if (up > 1) up = 1;
+    let up = h / 180; if (up < 0) up = 0; else if (up > 1) up = 1;
+    // Exaggerated hillshade and a height tint so relief reads at a glance.
+    let hs = (nx + nz) * -1.4; if (hs > 0.3) hs = 0.3; else if (hs < -0.3) hs = -0.3;
     let br = 0.98 + valueNoise2(seed ^ 0x2b1d, vx * 0.09, vy * 0.09) * 0.08
-      + ((hash2(seed ^ 0x77c3, vx, vy) & 255) / 255 - 0.5) * 0.05 + up * 0.08;
+      + ((hash2(seed ^ 0x77c3, vx, vy) & 255) / 255 - 0.5) * 0.05 + up * 0.34 - 0.07 + hs;
 
     if (accWet !== 0) {
       const depth = accWaterY - h;
