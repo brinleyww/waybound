@@ -100,10 +100,10 @@ export function createPathfinder(ctx) {
     reserve(nodes.length);
     nextGen();
     heap.clear();
-    const goal = nodes[to], gx = goal.tx, gy = goal.ty;
-    const hScale = TILE * (bus ? BUS_LANE_GAIN : 1) / vmax[NET.ROAD] * H_EPS;
+    const goal = nodes[to], gx = goal.x, gy = goal.z;
+    const hScale = (bus ? BUS_LANE_GAIN : 1) / vmax[NET.ROAD] * H_EPS;
     gCost[from] = 0; seen[from] = gen;
-    heap.push(octile(nodes[from].tx - gx, nodes[from].ty - gy) * hScale, from);
+    heap.push(Math.hypot(nodes[from].x - gx, nodes[from].z - gy) * hScale, from);
     let found = false;
     while (heap.size > 0) {
       const cur = heap.pop();
@@ -123,7 +123,7 @@ export function createPathfinder(ctx) {
         if (seen[m] === gen && ng >= gCost[m]) continue;
         seen[m] = gen; gCost[m] = ng; prev[m] = cur; prevEdge[m] = e.id;
         const mn = nodes[m];
-        heap.push(ng + octile(mn.tx - gx, mn.ty - gy) * hScale, m);
+        heap.push(ng + Math.hypot(mn.x - gx, mn.z - gy) * hScale, m);
       }
     }
     if (!found) return null;
@@ -142,9 +142,9 @@ export function createPathfinder(ctx) {
     for (let i = 0; i < list.length; i++) {
       const e = edges[list[i]], fwd = e.a === nodeId;
       if (dIn >= 0) {
-        let t = (fwd ? e.dir : e.dir + 4) - dIn & 7;
-        if (t > 4) t = 8 - t;
-        if (t > 1) continue;
+        let t = (fwd ? e.h : e.h + 128) - dIn & 255;
+        if (t > 128) t = 256 - t;
+        if (t > 36) continue;
       }
       if ((fwd ? e.sigBA : e.sigAB) === SIGNAL.ONEWAY) continue;
       if (railElec && !e.elec) continue;
@@ -155,7 +155,7 @@ export function createPathfinder(ctx) {
       if (seen[s] === gen && ng >= gCost[s]) continue;
       seen[s] = gen; gCost[s] = ng; prev[s] = fromState;
       const m = nodes[fwd ? e.b : e.a];
-      heap.push(ng + octile(m.tx - railGoalX, m.ty - railGoalY) * railScale, s);
+      heap.push(ng + Math.hypot(m.x - railGoalX, m.z - railGoalY) * railScale, s);
     }
   }
 
@@ -164,8 +164,8 @@ export function createPathfinder(ctx) {
     reserve(edges.length * 2 + 2);
     nextGen();
     heap.clear();
-    railGoalX = nodes[to].tx; railGoalY = nodes[to].ty;
-    railScale = TILE / Math.min(vmax[NET.RAIL], hs ? Infinity : HS_LIMIT) * H_EPS;
+    railGoalX = nodes[to].x; railGoalY = nodes[to].z;
+    railScale = 1 / Math.min(vmax[NET.RAIL], hs ? Infinity : HS_LIMIT) * H_EPS;
     railElec = electric; railHs = hs;
     expandRail(from, fromDir, 0, -1);
     let goal = -1;
@@ -175,7 +175,7 @@ export function createPathfinder(ctx) {
       done[s] = gen;
       const e = edges[s >> 1], at = s & 1 ? e.a : e.b;
       if (at === to) { goal = s; break; }
-      expandRail(at, s & 1 ? (e.dir + 4) & 7 : e.dir, gCost[s], s);
+      expandRail(at, s & 1 ? (e.h + 128) & 255 : e.h, gCost[s], s);
     }
     if (goal < 0) return null;
     backNodes.length = 0; backEdges.length = 0;
@@ -200,7 +200,11 @@ export function createPathfinder(ctx) {
     let flags, fromDir = -1, tramNeed = 0, bus = false, hs = false;
     if (rail) {
       hs = !!(opts && opts.hs);
-      if (opts && Number.isInteger(opts.fromDir) && from !== to) fromDir = opts.fromDir & 7;
+      // fromH: heading in 1/256 turns; fromDir: the same as a DIR8.
+      if (opts && from !== to) {
+        if (Number.isInteger(opts.fromH)) fromDir = opts.fromH & 255;
+        else if (Number.isInteger(opts.fromDir)) fromDir = (opts.fromDir & 7) * 32;
+      }
       flags = (electric ? 1 : 0) | (hs ? 2 : 0) | ((fromDir + 1) << 2);
     } else if (mode === MODE.TRAM) {
       tramNeed = electric ? TRAM.ELECTRIC : TRAM.TRACK;

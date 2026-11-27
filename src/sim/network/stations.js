@@ -522,16 +522,22 @@ export function createStations(ctx, B) {
     const ti = ty * N + tx;
     preview.tiles.push(ti);
     const nope = (code, msg) => { preview.bad.push(ti); return fail(code, msg, { preview }); };
-    const n = net.nodes[net.tileNode[ti]];
+    // With a world point (cmd.x, cmd.z) the stop goes on the road node nearest to it, free-form roads included.
+    const near = Number.isFinite(cmd.x) && Number.isFinite(cmd.z) ? G.nearestNode(NET.ROAD, cmd.x, cmd.z, TILE, LVL.GROUND) : 0;
+    const n = net.nodes[near || net.tileNode[ti]];
     if (!n) return nope(ERR.NEED_ROAD);
     if (n.station || n.depot || n.crossing) return nope(ERR.OCCUPIED);
     if (n.edges.length !== 2) return nope(ERR.INVALID, 'A stop needs a straight stretch of road');
     const e0 = net.edges[n.edges[0]], e1 = net.edges[n.edges[1]];
     const d0 = G.dirFrom(e0, n.id);
-    if (G.dirFrom(e1, n.id) !== ((d0 + 4) & 7) || e0.part || e1.part) return nope(ERR.INVALID, 'A stop needs a straight stretch of road');
+    let bend = (G.headFrom(e1, n.id) - G.headFrom(e0, n.id) - 128) & 255;
+    if (bend > 128) bend = 256 - bend;
+    if (bend > 12 || e0.part || e1.part) return nope(ERR.INVALID, 'A stop needs a straight stretch of road');
     if (spec.kind === 'tram_stop' && (e0.tram < TRAM.TRACK || e1.tram < TRAM.TRACK)) return nope(ERR.NEED_RAIL, 'A tram stop needs tram tracks');
-    const axis = d0 & 3, heading = dirHeading(axis);
-    const x = (tx + 0.5) * TILE, z = (ty + 0.5) * TILE;
+    const free = e0.free || e1.free || !!n.free;
+    const heading = free ? ((G.headFrom(e0, n.id) & 127) / 128) * Math.PI : dirHeading(d0 & 3);
+    const x = n.x, z = n.z;
+    tx = n.tx; ty = n.ty;
     const side = TILE * 0.5 - 1.5;
     preview.boxes.push(x - Math.sin(heading) * side, n.y, z + Math.cos(heading) * side, 6, 2.6, 2, heading);
     const cost = sim.money.price(spec.base);

@@ -87,7 +87,7 @@ export function createTrack(ctx) {
   // ---------------------------------------------------------------- small helpers
   function far(e, enterNode) { return e.a === enterNode ? e.b : e.a; }
   function facing(e, enterNode) { return (e.a === enterNode ? e.sigAB : e.sigBA) !== SIGNAL.NONE; }
-  function travelDir(e, enterNode) { return e.a === enterNode ? e.dir : (e.dir + 4) & 7; }
+  function travelDir(e, enterNode) { return e.a === enterNode ? e.h : (e.h + 128) & 255; }
   function edgeOf(v) { return v.pos.edge ? net.edges[v.pos.edge] || null : null; }
   function curLen(v) { const e = edgeOf(v); return e ? e.len : 0; }
   function atEdgeEnd(v) { return curLen(v) - v.pos.off < 0.5; }
@@ -233,6 +233,8 @@ export function createTrack(ctx) {
   }
 
   // ---------------------------------------------------------------- rail search that avoids held track
+  /** Largest turn a train takes at a node, in 1/256 turns (just over 45 degrees). */
+  const MAX_TURN_H = 36;
   const heap = new MinHeap(1024);
   let sCap = 0, sG = null, sSeen = null, sPrev = null, sGen = 0;
   function sReserve(n) {
@@ -248,9 +250,9 @@ export function createTrack(ctx) {
       if (!e) continue;
       const fwd = e.a === nodeId;
       if (dIn >= 0) {
-        let t = ((fwd ? e.dir : e.dir + 4) - dIn) & 7;
-        if (t > 4) t = 8 - t;
-        if (t > 1) continue;
+        let t = ((fwd ? e.h : e.h + 128) - dIn) & 255;
+        if (t > 128) t = 256 - t;
+        if (t > MAX_TURN_H) continue;
       }
       if ((fwd ? e.sigBA : e.sigAB) === SIGNAL.ONEWAY) continue;
       if (v.electric && !e.elec) continue;
@@ -282,7 +284,7 @@ export function createTrack(ctx) {
       const at = s & 1 ? e.a : e.b, prevNode = s & 1 ? e.b : e.a;
       expanded++;
       if (isGoal(at, prevNode)) { goal = s; break; }
-      sPush(v, at, s & 1 ? (e.dir + 4) & 7 : e.dir, sG[s], s);
+      sPush(v, at, s & 1 ? (e.h + 128) & 255 : e.h, sG[s], s);
     }
     if (goal < 0) return null;
     const out = [];
@@ -742,11 +744,11 @@ export function createTrack(ctx) {
     return true;
   }
 
-  const railOpts = { electric: false, hs: false, fromDir: 0 };
+  const railOpts = { electric: false, hs: false, fromH: 0 };
   const railOptsAny = { electric: false, hs: false };
   function findRail(v, from, to, dir) {
     let o;
-    if (dir >= 0) { o = railOpts; o.fromDir = dir; } else o = railOptsAny;
+    if (dir >= 0) { o = railOpts; o.fromH = dir; } else o = railOptsAny;
     o.electric = v.electric; o.hs = v.hs;
     return ctx.network().findPath(MODE.RAIL, from, to, o);
   }
@@ -766,7 +768,7 @@ export function createTrack(ctx) {
       const tail = locateTail(v, tailTmp);
       let tEdge, tEnter;
       if (tail.seg < 0) { tEdge = e; tEnter = p.enter; } else { tEdge = net.edges[p.trail[tail.seg]]; tEnter = p.trail[tail.seg + 1]; }
-      if (tEdge) out.push(startOf(1, tEnter, (travelDir(tEdge, tEnter) + 4) & 7, true));
+      if (tEdge) out.push(startOf(1, tEnter, (travelDir(tEdge, tEnter) + 128) & 255, true));
     }
     return out;
   }
@@ -995,7 +997,7 @@ export function createTrack(ctx) {
       const o = i * 5;
       if (!segE) {
         const n = nodes[segEnter];
-        out[o] = n ? (n.tx + 0.5) * TILE : 0; out[o + 1] = (n ? n.y : 0) + ROAD_Y; out[o + 2] = n ? (n.ty + 0.5) * TILE : 0;
+        out[o] = n ? n.x : 0; out[o + 1] = (n ? n.y : 0) + ROAD_Y; out[o + 2] = n ? n.z : 0;
         out[o + 3] = 0; out[o + 4] = d > 1 ? 1 : 0;
         continue;
       }
@@ -1004,7 +1006,7 @@ export function createTrack(ctx) {
       let along = segLen - (d - base), beyond = 0;
       if (along < 0) { beyond = -along > 1 ? 1 : 0; along = 0; }
       const t = segE.len > 0 ? along / segE.len : 0;
-      const ax = (a.tx + 0.5) * TILE, az = (a.ty + 0.5) * TILE, bx = (b.tx + 0.5) * TILE, bz = (b.ty + 0.5) * TILE;
+      const ax = a.x, az = a.z, bx = b.x, bz = b.z;
       let x = ax + (bx - ax) * t, z = az + (bz - az) * t;
       if (road) {
         const dx = bx - ax, dz = bz - az, l = Math.sqrt(dx * dx + dz * dz) || 1;

@@ -764,7 +764,9 @@ export function createBuilder(ctx) {
   function bulldozeGround(tx, ty, dry, cmd, wantRoad, wantRail) {
     const ti = ty * N + tx, list = [];
     const ids = [wantRoad ? net.tileNode[ti] : 0, wantRail ? net.tileRail[ti] : 0];
-    for (let s = 0; s < 2; s++) {
+    const ex = net.extra[ti];
+    if (ex) for (let i = 0; i < ex.length; i++) { const m = net.nodes[ex[i]]; if (m && (m.net === NET.ROAD ? wantRoad : wantRail)) ids.push(m.id); }
+    for (let s = 0; s < ids.length; s++) {
       const node = net.nodes[ids[s]];
       if (!node) continue;
       if (node.station) { const r = ctx.removeStation(node.station, dry); r.key = 'station:' + node.station; return r; }
@@ -787,7 +789,7 @@ export function createBuilder(ctx) {
     return removeEdges(list, dry, seenFor(cmd, dry));
   }
 
-  return { planBuild, buildCommand, upgradeCommand, removeCommand, removeEdges, collectSpan, bulldozeGround, bulldozeElevated, canAttach, findType };
+  return { pickBridge, planBuild, buildCommand, upgradeCommand, removeCommand, removeEdges, collectSpan, bulldozeGround, bulldozeElevated, canAttach, findType };
 }
 
 export { findType, parsePath };

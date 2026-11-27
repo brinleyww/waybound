@@ -17,7 +17,7 @@ export function createSignals(ctx) {
     const preview = emptyPreview();
     preview.tiles.push(a.ty * N + a.tx, b.ty * N + b.tx);
     const h = dirHeading(ab ? e.dir : (e.dir + 4) & 7);
-    const mx = (a.tx + b.tx + 1) * TILE * 0.5, mz = (a.ty + b.ty + 1) * TILE * 0.5;
+    const mx = (a.x + b.x) * 0.5, mz = (a.z + b.z) * 0.5;
     preview.boxes.push(mx - Math.sin(h) * 2.6, (a.y + b.y) * 0.5, mz + Math.cos(h) * 2.6, 0.6, 5, 0.6, h);
     return { e, a, b, ab, preview };
   }

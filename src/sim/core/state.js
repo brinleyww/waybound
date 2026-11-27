@@ -211,6 +211,7 @@ export function createState(opts) {
       freeEdges: [],
       tileNode: new Int32Array(N * N),        // ground-level road node id per tile (0 = none)
       tileRail: new Int32Array(N * N),        // ground-level rail node id per tile
+      extra: {},                              // { [tileIndex]: nodeId[] } further free-form ground nodes on a tile
       elevated: {},                           // { [tileIndex]: nodeId[] } bridge/tunnel nodes at that tile
       stations: [null],                       // Station table
       depots: [null],                         // Depot table

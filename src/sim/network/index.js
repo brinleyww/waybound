@@ -17,6 +17,7 @@
 import { TILE, NET, OCC, clamp } from '../core/index.js';
 import { createGraph } from './graph.js';
 import { createBuilder } from './build.js';
+import { createLayer } from './lay.js';
 import { createStations } from './stations.js';
 import { createSignals } from './signals.js';
 import { createPathfinder } from './path.js';
@@ -241,6 +242,7 @@ export function install(sim) {
   };
   const B = createBuilder(ctx);
   const ST = createStations(ctx, B);
+  const L = createLayer(ctx, B);
   const SG = createSignals(ctx);
   const P = createPathfinder(ctx);
   const C = createCatchment(ctx);
@@ -281,11 +283,11 @@ export function install(sim) {
         for (let i = 0; i < list.length; i++) {
           const a = nodes[list[i]];
           if (a.net !== netId) continue;
-          const ax = (a.tx + 0.5) * TILE, az = (a.ty + 0.5) * TILE;
+          const ax = a.x, az = a.z;
           for (let k = 0; k < a.edges.length; k++) {
             const e = edges[a.edges[k]];
             if (e.a !== a.id) continue;
-            const b = nodes[e.b], dx = (b.tx - a.tx) * TILE, dz = (b.ty - a.ty) * TILE;
+            const b = nodes[e.b], dx = b.x - a.x, dz = b.z - a.z;
             const t = clamp(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz), 0, 1);
             const px = ax + dx * t - x, pz = az + dz * t - z, d = px * px + pz * pz;
             if (d <= bestD && (d < bestD || best === 0 || e.id < best)) { bestD = d; best = e.id; bestT = t; }
@@ -353,10 +355,14 @@ export function install(sim) {
     otherEnd(edgeId, nodeId) { const e = net.edges[edgeId]; return e ? (e.a === nodeId ? e.b : e.a) : 0; },
     nodePos(nodeId, out = { x: 0, y: 0, z: 0 }) {
       const n = net.nodes[nodeId];
-      if (n) { out.x = (n.tx + 0.5) * TILE; out.y = n.y; out.z = (n.ty + 0.5) * TILE; }
+      if (n) { out.x = n.x; out.y = n.y; out.z = n.z; }
       return out;
     },
     chunkEdges: (ci) => G.chunkEdges(ci),
+    /** Nearest node of a network within maxDist metres of a world point, or 0. */
+    nearestNode: (netId, x, z, maxDist) => G.nearestNode(netId, x, z, maxDist),
+    /** Every node on a tile (slot owners, extras, bridge and tunnel nodes). */
+    nodesAtTile: (ti, out) => G.nodesAtTile(ti, out || []),
     findPath: P.findPath,
     findWaterPath: P.findWaterPath,
     stationAt,
@@ -380,6 +386,8 @@ export function install(sim) {
   const reg = sim.commands;
   reg.register('road.build', (_s, cmd) => B.buildCommand(NET.ROAD, cmd));
   reg.register('rail.build', (_s, cmd) => B.buildCommand(NET.RAIL, cmd));
+  reg.register('road.lay', (_s, cmd) => L.layCommand(NET.ROAD, cmd));
+  reg.register('rail.lay', (_s, cmd) => L.layCommand(NET.RAIL, cmd));
   reg.register('road.upgrade', (_s, cmd) => B.upgradeCommand(NET.ROAD, cmd));
   reg.register('rail.upgrade', (_s, cmd) => B.upgradeCommand(NET.RAIL, cmd));
   reg.register('net.remove', (_s, cmd) => B.removeCommand(cmd));

@@ -17,6 +17,15 @@ export function createGraph(sim) {
   let chunks = null;
 
   function rebuild() {
+    if (!net.extra) net.extra = {};
+    for (let id = 1; id < net.nodes.length; id++) {
+      const n = net.nodes[id];
+      if (n && n.x === undefined) { n.x = (n.tx + 0.5) * TILE; n.z = (n.ty + 0.5) * TILE; }
+    }
+    for (let id = 1; id < net.edges.length; id++) {
+      const e = net.edges[id];
+      if (e && e.h === undefined) { e.h = e.dir * 32; e.hl = e.dir & 1 ? TILE * SQRT2 : TILE; e.free = false; }
+    }
     chunks = new Array(cps * cps);
     for (let i = 0; i < chunks.length; i++) chunks[i] = [];
     const edges = net.edges, nodes = net.nodes;
@@ -40,8 +49,36 @@ export function createGraph(sim) {
     if (net.tileRail[ti]) out.push(net.tileRail[ti]);
     const el = net.elevated[ti];
     if (el) for (let i = 0; i < el.length; i++) out.push(el[i]);
+    const ex = net.extra[ti];
+    if (ex) for (let i = 0; i < ex.length; i++) out.push(ex[i]);
     return out;
   }
+
+  /** Nearest node of a network to a world point within maxDist metres (any level unless lvl given), or 0. */
+  function nearestNode(netId, x, z, maxDist, lvl) {
+    const r = Math.ceil(maxDist / TILE), cx = Math.floor(x / TILE), cy = Math.floor(z / TILE);
+    let best = 0, bd = maxDist * maxDist;
+    for (let ty = cy - r; ty <= cy + r; ty++) {
+      if (ty < 0 || ty >= N) continue;
+      for (let tx = cx - r; tx <= cx + r; tx++) {
+        if (tx < 0 || tx >= N) continue;
+        const list = nodesAtTile(ty * N + tx, nnTmp);
+        for (let i = 0; i < list.length; i++) {
+          const n = net.nodes[list[i]];
+          if (!n || n.net !== netId || (lvl !== undefined && n.lvl !== lvl)) continue;
+          const d = (n.x - x) * (n.x - x) + (n.z - z) * (n.z - z);
+          if (d <= bd) { bd = d; best = n.id; }
+        }
+      }
+    }
+    return best;
+  }
+  const nnTmp = [];
+
+  /** Heading of an edge as it leaves nodeId, in 1/256 turns (0 = +x, 64 = +z). */
+  function headFrom(e, nodeId) { return e.a === nodeId ? e.h : (e.h + 128) & 255; }
+  /** Horizontal length in tiles: the factor every per-tile price is scaled by. */
+  function unitF(e) { return e.free ? e.hl / TILE : e.dir & 1 ? SQRT2 : 1; }
 
   function nodeAt(netId, tx, ty, lvl) {
     if (tx < 0 || ty < 0 || tx >= N || ty >= N) return 0;
@@ -95,7 +132,7 @@ export function createGraph(sim) {
     }
     if (e.lvl === LVL.BRIDGE) c += BRIDGE_TYPES[e.bridge].cost;
     else if (e.lvl === LVL.TUNNEL) c += e.net === NET.ROAD ? TUNNEL.costRoad : TUNNEL.costRail;
-    if (e.dir & 1) c *= SQRT2;
+    c *= unitF(e);
     if (e.net === NET.RAIL) c += SIGNAL_COST * ((e.sigAB ? 1 : 0) + (e.sigBA ? 1 : 0));
     return c;
   }
@@ -104,7 +141,7 @@ export function createGraph(sim) {
   function removeCost(e) {
     if (e.part) return 0;
     if (e.owner === OWNER.PLAYER) return -Math.round(sim.money.price(edgeBase(e)) * REFUND_FACTOR);
-    return Math.round(sim.money.price(ROAD_TYPES[e.type].cost * (e.dir & 1 ? SQRT2 : 1)) * 0.5);
+    return Math.round(sim.money.price(ROAD_TYPES[e.type].cost * unitF(e)) * 0.5);
   }
 
   /**
@@ -113,7 +150,7 @@ export function createGraph(sim) {
    */
   function applyMaint(e, sign) {
     if (e.part) return;
-    const f = e.dir & 1 ? SQRT2 : 1, maint = net.maint;
+    const f = unitF(e), maint = net.maint;
     if (e.net === NET.ROAD) {
       if (e.owner === OWNER.PLAYER) {
         let m = ROAD_TYPES[e.type].maint;
@@ -133,14 +170,17 @@ export function createGraph(sim) {
   }
 
   // ------------------------------------------------------------------ nodes
-  function newNode(netId, tx, ty, y, lvl, owner) {
+  function newNode(netId, tx, ty, y, lvl, owner, x, z) {
     const id = net.freeNodes.length ? net.freeNodes.pop() : allocId(state, 'node');
-    const n = { id, net: netId, tx, ty, y, lvl, edges: [], station: 0, term: -1, depot: 0, crossing: 0, owner };
+    if (x === undefined) { x = (tx + 0.5) * TILE; z = (ty + 0.5) * TILE; }
+    const n = { id, net: netId, tx, ty, y, lvl, edges: [], station: 0, term: -1, depot: 0, crossing: 0, owner, x, z };
     while (net.nodes.length <= id) net.nodes.push(null);
     net.nodes[id] = n;
     const ti = ty * N + tx, world = state.world;
     if (lvl === LVL.GROUND) {
-      if (netId === NET.ROAD) net.tileNode[ti] = id; else net.tileRail[ti] = id;
+      // The first ground node of a tile owns its slot; further free-form nodes on the tile are extras.
+      if (ground(netId, ti)) (net.extra[ti] || (net.extra[ti] = [])).push(id);
+      else if (netId === NET.ROAD) net.tileNode[ti] = id; else net.tileRail[ti] = id;
     } else {
       (net.elevated[ti] || (net.elevated[ti] = [])).push(id);
       // counts.bridges / tunnels count structures: a span of k deck nodes has k + 1 edges, so every
@@ -159,7 +199,9 @@ export function createGraph(sim) {
    */
   function claimGround(n) {
     const ti = n.ty * N + n.tx;
+    if (ground(n.net, ti) !== n.id) return;      // an extra: the slot owner already holds the tile
     const otherId = n.net === NET.ROAD ? net.tileRail[ti] : net.tileNode[ti];
+    if (otherId && n.free) return;                 // free-form ways cross only where they really intersect
     if (otherId) {
       const o = net.nodes[otherId];
       n.crossing = otherId; o.crossing = n.id;
@@ -173,9 +215,31 @@ export function createGraph(sim) {
     const n = net.nodes[id];
     if (!n) return;
     const ti = n.ty * N + n.tx, world = state.world;
-    if (n.lvl === LVL.GROUND) {
-      if (n.net === NET.ROAD) { if (net.tileNode[ti] === id) net.tileNode[ti] = 0; }
-      else if (net.tileRail[ti] === id) net.tileRail[ti] = 0;
+    const ex = net.extra[ti];
+    if (n.lvl === LVL.GROUND && ground(n.net, ti) !== id) {
+      if (ex) { const k = ex.indexOf(id); if (k >= 0) ex.splice(k, 1); if (!ex.length) delete net.extra[ti]; }
+      if (n.crossing) { const o = net.nodes[n.crossing]; if (o && o.crossing === id) o.crossing = 0; }
+    } else if (n.lvl === LVL.GROUND) {
+      if (n.net === NET.ROAD) net.tileNode[ti] = 0; else net.tileRail[ti] = 0;
+      // Hand the slot to another node of this network on the tile, if any.
+      let heir = null;
+      if (ex) for (let i = 0; i < ex.length; i++) { const m = net.nodes[ex[i]]; if (m && m.net === n.net) { heir = m; ex.splice(i, 1); break; } }
+      if (ex && !ex.length) delete net.extra[ti];
+      if (heir) { if (n.net === NET.ROAD) net.tileNode[ti] = heir.id; else net.tileRail[ti] = heir.id; }
+      if (n.crossing) {
+        const o = net.nodes[n.crossing];
+        if (o && o.crossing === id) o.crossing = 0;
+        if (heir && o) { heir.crossing = o.id; o.crossing = heir.id; setOcc(state, n.tx, n.ty, OCC.CROSSING, n.net === NET.ROAD ? heir.id : o.id); }
+        else if (heir) setOcc(state, n.tx, n.ty, n.net === NET.ROAD ? OCC.ROAD : OCC.RAIL, heir.id);
+        else if (o) setOcc(state, o.tx, o.ty, o.net === NET.ROAD ? OCC.ROAD : OCC.RAIL, o.id);
+      } else if (heir) {
+        const occ = world.occ[ti];
+        if ((occ === OCC.ROAD || occ === OCC.RAIL) && world.occId[ti] === id) setOcc(state, n.tx, n.ty, occ, heir.id);
+      } else {
+        const occ = world.occ[ti];
+        if ((occ === OCC.ROAD || occ === OCC.RAIL) && world.occId[ti] === id) clearOcc(state, n.tx, n.ty);
+      }
+    } else if (false) {
       if (n.crossing) {
         const o = net.nodes[n.crossing];
         if (o) { o.crossing = 0; setOcc(state, o.tx, o.ty, o.net === NET.ROAD ? OCC.ROAD : OCC.RAIL, o.id); }
@@ -218,12 +282,21 @@ export function createGraph(sim) {
     const nodes = net.nodes, a = nodes[s.a], b = nodes[s.b];
     const id = net.freeEdges.length ? net.freeEdges.pop() : allocId(state, 'edge');
     const e = {
-      id, net: s.net, a: s.a, b: s.b, dir: dir8Of(b.tx - a.tx, b.ty - a.ty), len: 0, type: s.type,
+      id, net: s.net, a: s.a, b: s.b, dir: 0, h: 0, hl: 0, free: false, len: 0, type: s.type,
       lvl: s.lvl || LVL.GROUND, bridge: s.lvl === LVL.BRIDGE ? s.bridge : -1, speed: 0,
       lanes: s.lanes || 1, oneWay: !!s.oneWay, busLane: !!s.busLane, tram: s.tram || 0, elec: !!s.elec,
       sigAB: 0, sigBA: 0, owner: s.owner === undefined ? OWNER.PLAYER : s.owner, year: state.calendar.year,
       part: s.part || PART.NONE,
     };
+    {
+      const dx = b.x - a.x, dz = b.z - a.z, ang = Math.atan2(dz, dx);
+      const cx = (a.tx + 0.5) * TILE, cz = (a.ty + 0.5) * TILE, ex = (b.tx + 0.5) * TILE, ez = (b.ty + 0.5) * TILE;
+      const grid = a.x === cx && a.z === cz && b.x === ex && b.z === ez && Math.abs(b.tx - a.tx) <= 1 && Math.abs(b.ty - a.ty) <= 1 && (a.tx !== b.tx || a.ty !== b.ty);
+      e.free = !grid;
+      e.dir = grid ? dir8Of(b.tx - a.tx, b.ty - a.ty) : Math.round(ang / (Math.PI / 4)) & 7;
+      e.h = grid ? e.dir * 32 : Math.round(ang / (Math.PI * 2) * 256) & 255;
+      e.hl = grid ? (e.dir & 1 ? TILE * SQRT2 : TILE) : Math.sqrt(dx * dx + dz * dz);
+    }
     while (net.edges.length <= id) net.edges.push(null);
     net.edges[id] = e;
     a.edges.push(id); b.edges.push(id);
@@ -263,12 +336,13 @@ export function createGraph(sim) {
     chunks[chunkOf(newA)].push(e.id);
     const t = e.a; e.a = e.b; e.b = t;
     e.dir = (e.dir + 4) & 7;
+    e.h = (e.h + 128) & 255;
     const s = e.sigAB; e.sigAB = e.sigBA; e.sigBA = s;
   }
 
   function setLen(e) {
     const a = net.nodes[e.a], b = net.nodes[e.b];
-    const h = e.dir & 1 ? TILE * SQRT2 : TILE, dy = b.y - a.y;
+    const h = e.hl, dy = b.y - a.y;
     e.len = Math.sqrt(h * h + dy * dy);
   }
 
@@ -287,6 +361,21 @@ export function createGraph(sim) {
     return turn;
   }
 
+  /** Smallest deflection (radians) a train needs to continue past this end of the edge; 0 at a dead end. */
+  function bendAt(e, nodeId) {
+    const n = net.nodes[nodeId], edges = net.edges;
+    const hIn = (headFrom(e, nodeId) + 128) & 255;
+    let best = -1;
+    for (let i = 0; i < n.edges.length; i++) {
+      const f = edges[n.edges[i]];
+      if (f === e) continue;
+      let t = (headFrom(f, nodeId) - hIn) & 255;
+      if (t > 128) t = 256 - t;
+      if (best < 0 || t < best) best = t;
+    }
+    return best <= 0 ? 0 : best * (Math.PI / 128);
+  }
+
   function setSpeed(e) {
     let v;
     if (e.net === NET.ROAD) {
@@ -295,7 +384,11 @@ export function createGraph(sim) {
     } else {
       const t = RAIL_TYPES[e.type];
       v = t.speed;
-      if (v > t.curveSpeed && (curveAt(e, e.a) || curveAt(e, e.b))) v = t.curveSpeed;
+      if (e.free) {
+        // Free-form track: the limit follows the curve radius (chord length over deflection).
+        const bend = Math.max(bendAt(e, e.a), bendAt(e, e.b));
+        if (bend > 0.03) { const c = Math.max(25, 3.6 * Math.sqrt(1.6 * e.hl / bend)); if (c < v) v = c; }
+      } else if (v > t.curveSpeed && (curveAt(e, e.a) || curveAt(e, e.b))) v = t.curveSpeed;
     }
     if (e.lvl === LVL.BRIDGE && BRIDGE_TYPES[e.bridge].speed < v) v = BRIDGE_TYPES[e.bridge].speed;
     e.speed = kmh(v);
@@ -319,7 +412,7 @@ export function createGraph(sim) {
   }
 
   function refreshNode(n) {
-    const y = heightAt(state.world, (n.tx + 0.5) * TILE, (n.ty + 0.5) * TILE);
+    const y = heightAt(state.world, n.x, n.z);
     if (y === n.y) return false;
     n.y = y;
     touchNode(n.id);
@@ -347,13 +440,15 @@ export function createGraph(sim) {
         const ti = ty * N + tx, a = net.tileNode[ti], b = net.tileRail[ti];
         if (a && refreshNode(nodes[a])) moved |= 1;
         if (b && refreshNode(nodes[b])) moved |= 2;
+        const ex = net.extra[ti];
+        if (ex) for (let i = 0; i < ex.length; i++) if (refreshNode(nodes[ex[i]])) moved |= 1 << nodes[ex[i]].net;
       }
     }
     return moved;
   }
 
   return {
-    N, rebuild, ensure, chunkEdges, ground, nodesAtTile, nodeAt, edgeBetween, edgeBetweenTiles, dirFrom,
+    N, rebuild, ensure, chunkEdges, ground, nodesAtTile, nodeAt, edgeBetween, edgeBetweenTiles, dirFrom, headFrom, nearestNode, unitF,
     edgeBase, removeCost, applyMaint, newNode, claimGround, delNode, gcNode, newEdge, delEdge, flipEdge,
     setLen, setSpeed, touchNode, tileLocked, refreshHeights,
   };

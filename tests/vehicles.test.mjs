@@ -29,7 +29,7 @@ function fakeNetwork(sim) {
     const have = tab[ty * N + tx];
     if (have) return have;
     const id = net.nodes.length;
-    net.nodes.push({ id, net: netId, tx, ty, y, lvl: 0, edges: [], station: 0, term: -1, depot: 0, crossing: 0, owner: 1 });
+    net.nodes.push({ id, net: netId, tx, ty, y, lvl: 0, edges: [], station: 0, term: -1, depot: 0, crossing: 0, owner: 1, x: (tx + 0.5) * TILE, z: (ty + 0.5) * TILE });
     tab[ty * N + tx] = id;
     return id;
   }
@@ -38,7 +38,7 @@ function fakeNetwork(sim) {
     const id = net.edges.length;
     const rail = A.net === NET.RAIL;
     const e = {
-      id, net: A.net, a, b, dir: dir8Of(B.tx - A.tx, B.ty - A.ty), len: Math.hypot(B.tx - A.tx, B.ty - A.ty) * TILE,
+      id, net: A.net, a, b, dir: dir8Of(B.tx - A.tx, B.ty - A.ty), h: dir8Of(B.tx - A.tx, B.ty - A.ty) * 32, hl: Math.hypot(B.tx - A.tx, B.ty - A.ty) * TILE, free: false, len: Math.hypot(B.tx - A.tx, B.ty - A.ty) * TILE,
       type: 0, lvl: o.lvl || 0, bridge: -1, speed: o.speed || kmh(rail ? 120 : 50), lanes: o.lanes || 1, oneWay: !!o.oneWay,
       busLane: !!o.busLane, tram: o.tram || 0, elec: !!o.elec, sigAB: 0, sigBA: 0, owner: 1, year: 1850, part: 0,
     };
@@ -161,7 +161,7 @@ function fakeNetwork(sim) {
       for (let c = to; c !== from;) { const [p, e] = prev.get(c); nodes.push(p); edges.push(e); c = p; }
       return makePath(nodes.reverse(), edges.reverse());
     }
-    const dirIn = Number.isInteger(opts.fromDir) ? opts.fromDir & 7 : -1;
+    const dirIn = Number.isInteger(opts.fromH) ? (opts.fromH >> 5) & 7 : Number.isInteger(opts.fromDir) ? opts.fromDir & 7 : -1;
     const expand = (nodeId, dIn, g, ps) => {
       for (const eid of net.nodes[nodeId].edges) {
         const e = net.edges[eid];

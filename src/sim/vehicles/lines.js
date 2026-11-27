@@ -483,7 +483,7 @@ export function createLines(ctx) {
       if (r.path) {
         for (let k = 0; k < r.path.nodes.length; k++) {
           const nd = net.nodes[r.path.nodes[k]];
-          if (nd) pts.push((nd.tx + 0.5) * TILE, nd.y + 0.4, (nd.ty + 0.5) * TILE);
+          if (nd) pts.push(nd.x, nd.y + 0.4, nd.z);
         }
       } else if (r.water) {
         const N = state.world.size;
