@@ -55,7 +55,14 @@ export function createSiteBuilder(ctx) {
       const s = st[id];
       if (!s) continue;
       let h = mix(id, s.tx); h = mix(h, s.ty); h = mix(h, s.w * 64 + s.h); h = mix(h, s.rot + 4 * s.cargo); h = mix(h, s.size);
-      h = mix(h, s.terminals.length); h = mix(h, s.year); h = mix(h, s.lenTiles + (s.terminus ? 1000 : 0)); h = mix(h, s.kind.length * 31 + s.kind.charCodeAt(0));
+      h = mix(h, s.terminals.length); h = mix(h, s.year);
+      if (s.free) {
+        // Any-angle sites: their pose, and whether their doors are connected (arrows show where to join).
+        h = mix(h, Math.round(s.angle * 1000)); h = mix(h, Math.round(s.ox)); h = mix(h, Math.round(s.oz));
+        const nodes = state.net.nodes;
+        for (const t of s.terminals) for (const nid of [t.nodes[0], t.nodes[t.nodes.length - 1], t.node]) { const n = nodes[nid]; if (n) h = mix(h, n.edges.length); }
+        if (s.access && nodes[s.access]) h = mix(h, nodes[s.access].edges.length);
+      } h = mix(h, s.lenTiles + (s.terminus ? 1000 : 0)); h = mix(h, s.kind.length * 31 + s.kind.charCodeAt(0));
       add(chunkOf(s.tx, s.ty, s.w, s.h), 0, id, h);
     }
     const dp = state.net.depots;
@@ -63,6 +70,7 @@ export function createSiteBuilder(ctx) {
       const d = dp[id];
       if (!d) continue;
       let h = mix(id + 7919, d.tx); h = mix(h, d.ty); h = mix(h, d.mode * 8 + d.rot); h = mix(h, d.year);
+      if (d.free) { h = mix(h, Math.round(d.angle * 1000)); h = mix(h, Math.round(d.ox)); const n = state.net.nodes[d.node]; h = mix(h, n ? n.edges.length : -1); }
       add(chunkOf(d.tx, d.ty, d.w, d.h), 1, id, h);
     }
     const ind = state.industries;

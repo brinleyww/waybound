@@ -77,6 +77,7 @@ export const placeWindows = {
         const lens = type.lengths.filter((l) => l >= s0.lenTiles).map((l) => [l, (l * TILE) + ' m']);
         const l = select(lens, s0.lenTiles, (v) => { ext.length = Number(v); slow = 9; });
         addExt('Platforms', p.el); addExt('Platform length', l);
+        if (s0.free) addExt('Lengthen at', select([['b', 'Far end'], ['a', 'Near end']], 'b', (v) => { ext.end = v; slow = 9; }));
       } else if (s0.kind === 'truck_station') {
         const b = stepper(s0.size, type.bays[1], s0.size, (v) => { ext.bays = v; slow = 9; });
         addExt('Bays', b.el);
@@ -90,7 +91,7 @@ export const placeWindows = {
       function extendCmd(dryRun) {
         const s = ctx.state.net.stations[id];
         const cmd = { type: 'station.extend', station: id, dryRun };
-        if (s.kind === 'train_station') { cmd.platforms = Math.max(ext.platforms, s.size); cmd.length = Math.max(ext.length, s.lenTiles); }
+        if (s.kind === 'train_station') { cmd.platforms = Math.max(ext.platforms, s.size); cmd.length = Math.max(ext.length, s.lenTiles); if (ext.end) cmd.end = ext.end; }
         else if (s.kind === 'truck_station') cmd.bays = Math.max(ext.bays, s.size);
         else if (s.kind === 'harbour') cmd.docks = Math.max(ext.docks, s.size);
         else if (s.kind === 'airport') cmd.cargo = ext.cargo;

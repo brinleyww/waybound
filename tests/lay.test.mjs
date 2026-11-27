@@ -225,10 +225,18 @@ test('any-angle train station and depot: platforms at 30 degrees, track joins bo
   assert.equal(dep.ok, true, dep.message || dep.error);
   const d = net.depots[dep.depot];
   assert.ok(api.findPath(MODE.RAIL, d.node, a.id), 'depot to platform');
-  assert.equal(sim.exec({ type: 'station.extend', station: st.id, length: 15 }).ok, false);
+  // Modular growth: a third platform, and five more tiles at the near end (the far end has track beyond it).
+  assert.equal(sim.exec({ type: 'station.extend', station: st.id, length: 15 }).ok, false, 'track lies beyond the far end');
+  const grow = sim.exec({ type: 'station.extend', station: st.id, platforms: 3, length: 15, end: 'a' });
+  assert.equal(grow.ok, true, grow.message || grow.error);
+  assert.equal(st.terminals.length, 3);
+  assert.deepEqual(st.terminals.map((q) => q.nodes.length), [15, 15, 15]);
+  assert.equal(st.terminals[0].nodes[14], b.id, 'the old far end is still the far end');
+  assert.equal(st.terminals[0].nodes[5], a.id, 'the old platform kept its nodes');
+  assert.ok(api.findPath(MODE.RAIL, st.terminals[0].nodes[0], out.endNode), 'the lengthened platform still leads out');
   const before = live(net.nodes);
   assert.equal(sim.exec({ type: 'station.remove', station: st.id }).ok, true);
-  assert.equal(live(net.nodes), before - 20);
+  assert.equal(live(net.nodes), before - 45);
   assert.ok(st.tiles.every((ti) => sim.state.world.occ[ti] !== 3 || sim.state.world.occId[ti] !== st.id));
   assert.equal(sim.exec({ type: 'depot.remove', depot: d.id }).ok, true);
 });
@@ -257,4 +265,36 @@ test('any-angle truck station joins the road in front; any-angle airport has its
   assert.ok(Math.abs(Math.hypot(rw.bx - rw.ax, rw.bz - rw.az) - rw.len) < 1e-6);
   assert.ok(ap.terminals.length >= 1 && ap.tiles.length > 30);
   assert.equal(sim.exec({ type: 'station.remove', station: ap.id }).ok, true);
+});
+
+test('parallel track with auto signals makes a signalled double track; steep grades double the slope limit', () => {
+  const sim = rig(), net = sim.state.net, api = sim.api.network;
+  const a = sim.exec({ type: 'rail.lay', from: [100, 300], to: [500, 300], railType: 'rail' });
+  const b = sim.exec({ type: 'rail.lay', from: [500, 300], to: [800, 520], railType: 'rail' });
+  assert.equal(a.ok && b.ok, true);
+  const dry = sim.exec({ type: 'rail.parallel', from: [110, 300], to: [790, 530], railType: 'rail', signals: 'oneway', signalSpacing: 200, dryRun: true });
+  assert.equal(dry.ok, true, dry.message || dry.error);
+  assert.ok(dry.signals >= 3);
+  const before = live(net.nodes);
+  const p = sim.exec({ type: 'rail.parallel', from: [110, 300], to: [790, 530], railType: 'rail', signals: 'oneway', signalSpacing: 200 });
+  assert.equal(p.ok, true, p.message || p.error);
+  assert.ok(live(net.nodes) > before + 50);
+  // Every new node sits 5 m from the old line, on one side.
+  const old = new Set([...a.nodes, ...b.nodes]);
+  for (const id of p.nodes) {
+    let dmin = Infinity;
+    for (const o of old) { const m = net.nodes[o], n = net.nodes[id]; dmin = Math.min(dmin, Math.hypot(m.x - n.x, m.z - n.z)); }
+    assert.ok(dmin > 4.2 && dmin < 5.6, 'offset ' + dmin);
+  }
+  assert.ok(net.nodes[p.nodes[3]].z > 300, 'on the side the end point was given on');
+  assert.equal(p.signals, dry.signals);
+  assert.equal(net.counts.signals, p.signals);
+  assert.ok(api.findPath(MODE.RAIL, p.startNode, p.endNode), 'runs in the direction it was drawn');
+  assert.equal(api.findPath(MODE.RAIL, p.endNode, p.startNode), null, 'one-way signals close the other direction');
+  assert.ok(api.findPath(MODE.RAIL, b.endNode, a.startNode), 'the old line is untouched');
+
+  const hill = rig({ heights: (vx) => 8 + vx * 0.7 });
+  const cmd = { type: 'rail.lay', from: [100, 100], to: [500, 100], railType: 'rail', dryRun: true };
+  assert.equal(hill.exec(cmd).error, ERR.TOO_STEEP);
+  assert.equal(hill.exec({ ...cmd, steep: true }).ok, true);
 });

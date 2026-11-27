@@ -103,11 +103,13 @@ export function createLayer(ctx, B) {
     const out = {
       ok: false, error: null, message: null, cost: 0, preview: emptyPreview(), owner: cmd.owner === OWNER.TOWN ? OWNER.TOWN : OWNER.PLAYER,
       type: null, oneWay: false, busLane: false, tram: 0, elec: false, lanes: 1, length: 0, bridges: 0, tunnels: 0, volume: 0,
-      xs: [], zs: [], g: [], kind: [], sel: [], bt: [], cross: [], vis: [], vys: [], endHeading: 0, startNode: 0, endNode: 0,
+      xs: [], zs: [], g: [], kind: [], sel: [], bt: [], cross: [], vis: [], vys: [], clear: [], buildCost: 0, endHeading: 0, startNode: 0, endNode: 0,
     };
     const bad = (error, message) => { if (!out.error) { out.error = error; out.message = message || null; } return out; };
     const type = B.findType(isRoad ? ROAD_TYPES : RAIL_TYPES, isRoad ? cmd.roadType : cmd.railType);
-    const from = pt(cmd.from), to = pt(cmd.to);
+    // cmd.points: an explicit centreline (used by the parallel tool) instead of a drawn curve.
+    const poly = Array.isArray(cmd.points) && cmd.points.length >= 2 && cmd.points.every(pt) ? cmd.points : null;
+    const from = poly ? poly[0] : pt(cmd.from), to = poly ? poly[poly.length - 1] : pt(cmd.to);
     if (!type || !from || !to) return bad(ERR.BAD_ARGS);
     out.type = type;
     if (year < type.yearFrom) return bad(ERR.NOT_AVAILABLE);
@@ -125,13 +127,14 @@ export function createLayer(ctx, B) {
     }
 
     // Ends: join a node of the same network when one is close.
-    const sId = G.nearestNode(netId, from[0], from[1], LAY_SNAP), eId = G.nearestNode(netId, to[0], to[1], LAY_SNAP);
+    // (A parallel line runs within snapping distance of the line it copies: its ends stay free.)
+    const sId = poly ? 0 : G.nearestNode(netId, from[0], from[1], LAY_SNAP), eId = poly ? 0 : G.nearestNode(netId, to[0], to[1], LAY_SNAP);
     const sN = nodes[sId] || null, eN = nodes[eId] || null;
     if (sN && sN === eN) return bad(ERR.INVALID, 'Too short');
     const x0 = sN ? sN.x : from[0], z0 = sN ? sN.z : from[1], x1 = eN ? eN.x : to[0], z1 = eN ? eN.z : to[1];
     const d = Math.hypot(x1 - x0, z1 - z0), chord = Math.atan2(z1 - z0, x1 - x0);
     if (d < MIN_LEN) return bad(ERR.INVALID, 'Too short');
-    if (d > MAX_LEN) return bad(ERR.TOO_LONG);
+    if (d > MAX_LEN && !poly) return bad(ERR.TOO_LONG);
     if (cmd.connect && (!sN || !eN)) return bad(ERR.INVALID, 'Connect joins two existing ' + (isRoad ? 'roads' : 'tracks') + ': start and end on one');
     // tan0 / tan1: the way already there continues like this (what a join is checked against).
     let tan0 = null, tan1 = null;
@@ -143,14 +146,18 @@ export function createLayer(ctx, B) {
     const ctl = Array.isArray(cmd.controls) && pt(cmd.controls[0]) && pt(cmd.controls[1]) ? cmd.controls : null;
     let h0 = null, h1 = null;
     if (ctl) { h0 = Math.atan2(ctl[0][1] - z0, ctl[0][0] - x0); h1 = Math.atan2(z1 - ctl[1][1], x1 - ctl[1][0]); }
-    else if (!cmd.straight) {
+    else if (!cmd.straight && !poly) {
       h0 = Number.isFinite(cmd.heading) ? cmd.heading : tan0;
       h1 = Number.isFinite(cmd.endHeading) ? cmd.endHeading : tan1;
     }
 
     const xs = out.xs, zs = out.zs, step = isRoad ? STEP_ROAD : STEP_RAIL;
     let hEnd;
-    if (ctl) {
+    if (poly) {
+      for (let i = 0; i < poly.length; i++) { xs.push(poly[i][0]); zs.push(poly[i][1]); }
+      xs[0] = x0; zs[0] = z0; xs[xs.length - 1] = x1; zs[zs.length - 1] = z1;
+      hEnd = 0;
+    } else if (ctl) {
       const est = Math.hypot(ctl[0][0] - x0, ctl[0][1] - z0) + Math.hypot(ctl[1][0] - ctl[0][0], ctl[1][1] - ctl[0][1]) + Math.hypot(x1 - ctl[1][0], z1 - ctl[1][1]);
       if (est > MAX_LEN) return bad(ERR.TOO_LONG);
       const m = Math.max(2, Math.ceil((est + d) * 0.5 / step));
@@ -252,7 +259,7 @@ export function createLayer(ctx, B) {
     }
     if (wet[0] && kind[0] !== K_EXIST) return bad(ERR.WATER, 'Start on land');
     if (wet[n - 1] && kind[n - 1] !== K_EXIST) return bad(ERR.WATER, 'End on land');
-    const slope = type.maxRise / TILE;
+    const slope = type.maxRise / TILE * (cmd.steep ? 2 : 1);
     const fixed = (i) => i === 0 || i === n - 1 || kind[i] === K_EXIST;
     // Feasible band between the fixed points, then the mean of the lowest and highest
     // slope-limited profiles that hug the (smoothed) terrain inside it: cuts and fills balance.
@@ -306,6 +313,7 @@ export function createLayer(ctx, B) {
       if (kind[i] !== K_GROUND) continue;
       const ti = out.preview.tiles[i], occ = world.occ[ti];
       if (occ === OCC.NONE || occ === OCC.ROAD || occ === OCC.RAIL || occ === OCC.CROSSING) continue;
+      if (occ === OCC.BUILDING && cmd.clear) { if (out.clear.indexOf(ti) < 0) out.clear.push(ti); continue; }
       // Leaving a station or depot we start or end at: its own apron is not in the way.
       const id = world.occId[ti];
       if (occ === OCC.STATION && ((sN && sN.station === id) || (eN && eN.station === id))) continue;
@@ -377,7 +385,14 @@ export function createLayer(ctx, B) {
       if (!r.ok) return bad(r.error || ERR.INVALID);
       out.volume = r.volume; earthCost = r.cost;
     }
-    out.cost = out.owner === OWNER.TOWN ? 0 : sim.money.price(base) + earthCost;
+    let clearCost = 0;
+    for (let k = 0; k < out.clear.length; k++) {
+      const r = sim.exec({ type: 'bulldoze', tx: out.clear[k] % N, ty: (out.clear[k] / N) | 0, dryRun: true });
+      if (!r.ok) return bad(r.error || ERR.OCCUPIED);
+      clearCost += r.cost || 0;
+    }
+    out.cost = out.owner === OWNER.TOWN ? 0 : sim.money.price(base) + earthCost + clearCost;
+    out.buildCost = out.cost - clearCost;
     out.startNode = sId; out.endNode = eId;
     out.ok = true;
     return out;
@@ -432,17 +447,56 @@ export function createLayer(ctx, B) {
     const p = plan(netId, cmd);
     if (!p.ok) return fail(p.error, p.message, { preview: p.preview });
     const info = {
-      cost: p.cost, preview: p.preview, length: p.length, bridges: p.bridges, tunnels: p.tunnels, earthwork: p.volume,
+      cost: p.cost, preview: p.preview, length: p.length, cleared: p.clear.length, bridges: p.bridges, tunnels: p.tunnels, earthwork: p.volume,
       startNode: p.startNode, endNode: p.endNode, endHeading: p.endHeading,
       end: [p.xs[p.xs.length - 1], p.zs[p.zs.length - 1]],
     };
     if (cmd.dryRun) return ok(info);
     if (p.owner !== OWNER.TOWN && !sim.money.canAfford(p.cost)) return fail(ERR.NO_MONEY, null, info);
+    // Houses in the way go first (each demolition pays for itself and upsets its town).
+    for (let k = 0; k < p.clear.length; k++) sim.exec({ type: 'bulldoze', tx: p.clear[k] % N, ty: (p.clear[k] / N) | 0 });
     const ids = apply(netId, p);
-    if (p.cost) sim.money.spend(LEDGER.CONSTRUCTION, p.cost);
+    if (p.buildCost) sim.money.spend(LEDGER.CONSTRUCTION, p.buildCost);
     info.startNode = ids[0]; info.endNode = ids[ids.length - 1]; info.nodes = ids;
     return ok(info);
   }
 
-  return { layCommand, plan };
+  /**
+   * 'road.parallel' / 'rail.parallel': a second way beside an existing one, between the points of
+   * that way nearest to `from` and `to`, `spacing` metres to the side of the cursor (`side` +1 / -1,
+   * or the side `to` lies on).
+   */
+  function parallelCommand(netId, cmd) {
+    const from = pt(cmd.from), to = pt(cmd.to);
+    if (!from || !to) return fail(ERR.BAD_ARGS);
+    const nodes = net.nodes, isRoad = netId === NET.ROAD;
+    const a = G.nearestNode(netId, from[0], from[1], 40), b = G.nearestNode(netId, to[0], to[1], 60);
+    if (!a || !b || a === b) return fail(ERR.INVALID, 'Start and end beside an existing ' + (isRoad ? 'road' : 'track'));
+    const api = sim.api.network, mode = isRoad ? 0 : 2;
+    const path = api.findPath(mode, a, b) || api.findPath(mode, b, a);
+    if (!path || path.nodes.length < 2) return fail(ERR.INVALID, 'The two points are not on one continuous ' + (isRoad ? 'road' : 'track'));
+    const list = Array.from(path.nodes);
+    if (list[0] !== a) list.reverse();
+    const type = B.findType(isRoad ? ROAD_TYPES : RAIL_TYPES, isRoad ? cmd.roadType : cmd.railType);
+    const spacing = Number.isFinite(cmd.spacing) ? Math.max(4, Math.min(40, cmd.spacing)) : isRoad ? (type ? type.width + 3 : 12) : 5;
+    // Which side: the cursor's, judged at the last piece.
+    let side = cmd.side === 1 || cmd.side === -1 ? cmd.side : 0;
+    if (!side) {
+      const p = nodes[list[list.length - 2]], q = nodes[list[list.length - 1]];
+      side = (q.x - p.x) * (to[1] - q.z) - (q.z - p.z) * (to[0] - q.x) >= 0 ? 1 : -1;
+    }
+    const points = [];
+    for (let i = 0; i < list.length; i++) {
+      const p = nodes[list[Math.max(0, i - 1)]], q = nodes[list[Math.min(list.length - 1, i + 1)]], c = nodes[list[i]];
+      const dx = q.x - p.x, dz = q.z - p.z, l = Math.hypot(dx, dz) || 1;
+      const x = c.x - dz / l * spacing * side, z = c.z + dx / l * spacing * side;
+      const last = points[points.length - 1];
+      if (!last || Math.hypot(x - last[0], z - last[1]) >= 3) points.push([x, z]);
+    }
+    if (points.length < 2) return fail(ERR.INVALID, 'Too short');
+    const sub = Object.assign({}, cmd, { points, from: undefined, to: undefined });
+    return layCommand(netId, sub);
+  }
+
+  return { layCommand, parallelCommand, plan };
 }

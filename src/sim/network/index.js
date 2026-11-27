@@ -14,7 +14,7 @@
 // catchment buckets) is derived from the state and rebuilt lazily, so a loaded game behaves
 // exactly like the game that was saved.
 
-import { TILE, NET, OCC, clamp } from '../core/index.js';
+import { TILE, NET, OCC, SIGNAL, SIGNAL_COST, clamp } from '../core/index.js';
 import { createGraph } from './graph.js';
 import { createBuilder } from './build.js';
 import { createLayer } from './lay.js';
@@ -386,8 +386,37 @@ export function install(sim) {
   const reg = sim.commands;
   reg.register('road.build', (_s, cmd) => B.buildCommand(NET.ROAD, cmd));
   reg.register('rail.build', (_s, cmd) => B.buildCommand(NET.RAIL, cmd));
+  /**
+   * Auto signals (cmd.signals 'oneway' | 'block', every cmd.signalSpacing metres, default 320):
+   * one-way signals face the direction the track was drawn (double track), block signals both ways.
+   */
+  function withSignals(cmd, r) {
+    if (!r.ok || (cmd.signals !== 'oneway' && cmd.signals !== 'block')) return r;
+    const spacing = Number.isFinite(cmd.signalSpacing) ? Math.max(80, cmd.signalSpacing) : 320;
+    const each = cmd.signals === 'block' ? 2 : 1, kind = cmd.signals === 'block' ? SIGNAL.BLOCK : SIGNAL.ONEWAY;
+    if (cmd.dryRun) {
+      r.signals = Math.floor((r.length + spacing * 0.5) / spacing) * each;
+      r.cost += r.signals * sim.money.price(SIGNAL_COST);
+      return r;
+    }
+    let acc = spacing * 0.5, placed = 0;
+    for (let i = 0; i + 1 < r.nodes.length; i++) {
+      const e = net.edges[G.edgeBetween(r.nodes[i], r.nodes[i + 1])];
+      if (!e) continue;
+      acc += e.len;
+      if (acc < spacing || e.part) continue;
+      const ab = e.a === r.nodes[i];
+      const s1 = SG.build({ edge: e.id, ab, kind });
+      if (s1.ok) { placed++; r.cost += s1.cost || 0; acc = 0; }
+      if (each === 2) { const s2 = SG.build({ edge: e.id, ab: !ab, kind }); if (s2.ok) { placed++; r.cost += s2.cost || 0; } }
+    }
+    r.signals = placed;
+    return r;
+  }
   reg.register('road.lay', (_s, cmd) => L.layCommand(NET.ROAD, cmd));
-  reg.register('rail.lay', (_s, cmd) => L.layCommand(NET.RAIL, cmd));
+  reg.register('rail.lay', (_s, cmd) => withSignals(cmd, L.layCommand(NET.RAIL, cmd)));
+  reg.register('road.parallel', (_s, cmd) => L.parallelCommand(NET.ROAD, cmd));
+  reg.register('rail.parallel', (_s, cmd) => withSignals(cmd, L.parallelCommand(NET.RAIL, cmd)));
   reg.register('road.upgrade', (_s, cmd) => B.upgradeCommand(NET.ROAD, cmd));
   reg.register('rail.upgrade', (_s, cmd) => B.upgradeCommand(NET.RAIL, cmd));
   reg.register('net.remove', (_s, cmd) => B.removeCommand(cmd));

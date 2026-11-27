@@ -549,7 +549,11 @@ export function createStations(ctx, B) {
     if (err) return fail(err, null, { preview });
     const fl = levelList(box.tiles, undefined, true);
     if (!fl.ok) return fail(fl.error || ERR.INVALID, null, { preview });
-    for (let v = 0; v < P; v++) pushSeg(preview, F, 0.5, v + 0.5, L - 0.5, v + 0.5, fl.y, 4, 1);
+    for (let v = 0; v < P; v++) {
+      pushSeg(preview, F, 0.5, v + 0.5, L - 0.5, v + 0.5, fl.y, 4, 1);
+      pushSeg(preview, F, -1.1, v + 0.5, -0.1, v + 0.5, fl.y, 1.6, 2);      // connect track at either end
+      pushSeg(preview, F, L + 0.1, v + 0.5, L + 1.1, v + 0.5, fl.y, 1.6, 2);
+    }
     preview.boxes.push(pointX(F, L / 2, P + 0.5), fl.y, pointZ(F, L / 2, P + 0.5), Math.min(L, 6) * TILE * 0.8, 7, TILE * 0.7, cmd.angle);
     const cost = sim.money.price(spec.base) + fl.cost;
     if (cmd.dryRun) return ok({ cost, preview });
@@ -680,6 +684,7 @@ export function createStations(ctx, B) {
     if (!fl.ok) return fail(fl.error || ERR.INVALID, null, { preview });
     preview.boxes.push(cmd.x, fl.y, cmd.z, depth * TILE * 0.85, 6, TILE * 0.85, cmd.angle);
     if (front) preview.segs.push(nx, fl.y, nz, net.nodes[front].x, net.nodes[front].y, net.nodes[front].z, 4, netId === NET.RAIL ? 1 : 0);
+    else pushSeg(preview, F, depth + 0.1, 0.5, depth + 1.1, 0.5, fl.y, 1.6, 2);          // the door: a road or track must come in here
     const cost = sim.money.price(def.cost) + fl.cost;
     if (cmd.dryRun) return ok({ cost, preview, joins: front });
     if (!sim.money.canAfford(cost)) return fail(ERR.NO_MONEY, null, { cost, preview });
@@ -1161,6 +1166,59 @@ export function createStations(ctx, B) {
     return ok({ cost, preview, station: st.id });
   }
 
+  /**
+   * Modular growth of an any-angle train station: more platforms on the building side, longer
+   * platforms at end B (default) or end A (cmd.end = 'a'). Existing platform track stays where it is.
+   */
+  function extendTrainAngled(cmd, st, cur, next) {
+    const preview = emptyPreview();
+    const v = sim.api.vehicles;
+    if (v && v.isStationBusy && v.isStationBusy(st.id)) return fail(ERR.IN_USE, 'Wait until no train is in the station', { preview });
+    const P0 = cur.platforms, L0 = cur.length, P1 = next.platforms, L1 = next.length;
+    const addA = cmd.end === 'a' ? L1 - L0 : 0;
+    const c = Math.cos(st.angle), s = Math.sin(st.angle);
+    const F = { fx: c, fy: s, sx: -s, sy: c, ox: 0, oy: 0, cx: st.ox - c * addA * TILE, cz: st.oz - s * addA * TILE, U: L1, V: P1 + 1, angle: st.angle };
+    const box = frameTiles(F);
+    if (box.out) return fail(ERR.OUT_OF_BOUNDS, null, { preview });
+    const fresh = box.tiles.filter((ti) => st.tiles.indexOf(ti) < 0);
+    const err = checkList(fresh, preview);
+    if (err) return fail(err, err === ERR.OCCUPIED ? 'Something is in the way of the new part (track beyond the platform end counts: clear it first)' : null, { preview });
+    const fl = fresh.length ? levelList(fresh, st.y, true) : { ok: true, cost: 0 };
+    if (!fl.ok) return fail(fl.error || ERR.INVALID, null, { preview });
+    for (let k = 0; k < P1; k++) pushSeg(preview, F, 0.5, k + 0.5, L1 - 0.5, k + 0.5, st.y, 4, 1);
+    const cost = sim.money.price(Math.max(0, next.base - cur.base)) + fl.cost;
+    if (cmd.dryRun) return ok({ cost, preview, station: st.id });
+    if (!sim.money.canAfford(cost)) return fail(ERR.NO_MONEY, null, { cost, preview });
+
+    if (fresh.length) levelList(fresh, st.y, false);
+    for (let k = 0; k < P1; k++) {
+      const old = k < P0 ? st.terminals[k].nodes : null, ids = [];
+      for (let u = 0; u < L1; u++) {
+        const uo = u - addA;
+        let id = old && uo >= 0 && uo < L0 ? old[uo] : 0;
+        if (!id) {
+          const x = pointX(F, u + 0.5, k + 0.5), z = pointZ(F, u + 0.5, k + 0.5);
+          const n = G.newNode(NET.RAIL, Math.floor(x / TILE), Math.floor(z / TILE), st.y, LVL.GROUND, OWNER.PLAYER, x, z);
+          n.free = true; n.station = st.id; n.term = k; n.y = st.y;
+          G.claimGround(n);
+          id = n.id;
+        }
+        if (u && !G.edgeBetween(ids[u - 1], id)) G.newEdge({ net: NET.RAIL, a: ids[u - 1], b: id, type: RAIL_TYPE.STANDARD, part: PART.STATION });
+        ids.push(id);
+      }
+      for (let u = 0; u < L1; u++) G.touchNode(ids[u]);
+      inherit(ids[0]); inherit(ids[L1 - 1]);
+      st.terminals[k] = { idx: k, node: ids[L1 - 1], nodes: ids, tile: -1, x: pointX(F, L1 / 2, k + 0.5), y: st.y, z: pointZ(F, L1 / 2, k + 0.5), heading: st.angle, lenM: L1 * TILE };
+    }
+    st.tiles = box.tiles; st.tx = box.tx; st.ty = box.ty; st.w = box.w; st.h = box.h;
+    st.ox = F.cx; st.oz = F.cz; st.fu = L1; st.fv = P1 + 1;
+    st.x = pointX(F, L1 / 2, (P1 + 1) / 2); st.z = pointZ(F, L1 / 2, (P1 + 1) / 2);
+    claimTiles(st.tiles, OCC.STATION, st.id);
+    ctx.changed(NET.RAIL, box.tx - 1, box.ty - 1, box.tx + box.w, box.ty + box.h);
+    finishExtend(st, next, cost);
+    return ok({ cost, preview, station: st.id });
+  }
+
   function finishExtend(st, next, cost) {
     st.size = next.size; st.lenTiles = next.length; st.cargo = next.cargo; st.capacity = next.capacity;
     setMaint(st, next.maint);
@@ -1172,7 +1230,7 @@ export function createStations(ctx, B) {
   function extendStation(cmd) {
     const st = net.stations[cmd.station | 0];
     if (!st) return fail(ERR.NOT_FOUND);
-    if (st.free && (Number.isFinite(cmd.platforms) || Number.isFinite(cmd.length) || Number.isFinite(cmd.bays))) return fail(ERR.INVALID, 'An angled station cannot be extended: rebuild it at the new size');
+    if (st.free && st.kind !== 'train_station' && Number.isFinite(cmd.bays) && cmd.bays > st.size) return fail(ERR.INVALID, 'An angled freight yard cannot be extended: rebuild it at the new size');
     const cur = specOf(st);
     const atLeast = (v, c) => (Number.isFinite(v) ? Math.max(v, c) : c);
     const next = stationSpec(st.kind, {
@@ -1181,7 +1239,7 @@ export function createStations(ctx, B) {
     });
     if (st.kind === 'airport' && cur.cargo === STATION_CARGO.BOTH) { next.cargo = cur.cargo; next.base = cur.base; next.maint = cur.maint; }
     if (st.kind === 'truck_station' && next.bays > cur.bays) return extendTruck(cmd, st, cur, next);
-    if (st.kind === 'train_station' && (next.platforms > cur.platforms || next.length > cur.length)) return extendTrain(cmd, st, cur, next);
+    if (st.kind === 'train_station' && (next.platforms > cur.platforms || next.length > cur.length)) return st.free ? extendTrainAngled(cmd, st, cur, next) : extendTrain(cmd, st, cur, next);
     if (st.kind === 'harbour' && next.docks > cur.docks) return extendHarbour(cmd, st, cur, next);
     if (next.cargo === cur.cargo) return fail(ERR.NOTHING);
     const preview = emptyPreview();

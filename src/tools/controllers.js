@@ -223,7 +223,7 @@ export function createPathTool(ctx, id) {
 // ------------------------------------------------------------------ free-form roads and track
 
 /** Clicks each drawing mode needs: straight line, three-point curve, four-point curve, chained arcs, join two ends. */
-export const LAY_MODES = Object.freeze({ continuous: 2, straight: 2, curve: 3, complex: 4, connect: 2 });
+export const LAY_MODES = Object.freeze({ continuous: 2, straight: 2, curve: 3, complex: 4, connect: 2, parallel: 2 });
 
 /**
  * Road and track at any angle. Every click (or the two ends of a drag) adds a point; when the mode
@@ -244,7 +244,11 @@ export function createLayTool(ctx, id) {
       ? { type: 'road.lay', roadType: o.roadType, oneWay: !!o.oneWay, busLane: !!o.busLane, tram: o.tram | 0, bridge: o.bridge || 'auto' }
       : { type: 'rail.lay', railType: o.railType, elec: !!o.elec, bridge: o.bridge || 'auto' };
     c.from = pts[0]; c.to = to;
-    if (m === 'straight') c.straight = true;
+    if (o.steep) c.steep = true;
+    if (o.clear) c.clear = true;
+    if (id === 'rail' && (o.signals === 'oneway' || o.signals === 'block')) { c.signals = o.signals; c.signalSpacing = o.signalSpacing | 0 || 320; }
+    if (m === 'parallel') c.type = id === 'road' ? 'road.parallel' : 'rail.parallel';
+    else if (m === 'straight') c.straight = true;
     else if (m === 'connect') c.connect = true;
     else if (m === 'curve' || m === 'complex') {
       if (pts.length < 2) c.straight = true;                       // guide line to the first control point

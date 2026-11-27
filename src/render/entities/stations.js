@@ -66,6 +66,18 @@ export function createStationModels(g, P, state) {
     return F;
   }
 
+  const C_LINK = 0xffc928;
+  /** Ground arrow at local (x, z) pointing along +x (dir 1) or -x (dir -1): "connect a road or track here". */
+  function linkArrow(x, z, dir) {
+    g.detail(false);
+    g.c(C_LINK);
+    const y = 0.5, a = (d) => x + d * dir;
+    const bar = (d0, d1, half) => g.top(Math.min(a(d0), a(d1)), z - half, Math.max(a(d0), a(d1)), z + half, y);
+    bar(1.5, 11, 1.5);
+    bar(11, 13, 5); bar(13, 15, 3.6); bar(15, 17, 2.2); bar(17, 18.6, 0.8);
+  }
+  const bare = (id, max) => { const n = net.nodes[id]; return !!n && n.edges.length <= max; };
+
   // ------------------------------------------------------------------ roadside stops
   function stop(st, tram) {
     const term = st.terminals[0];
@@ -118,6 +130,12 @@ export function createStationModels(g, P, state) {
   // ------------------------------------------------------------------ truck station
   function truck(st) {
     const f = enterOf(st);
+    if (st.free && st.access) {
+      const n = net.nodes[st.access];
+      let linked = false;
+      for (let i = 0; n && i < n.edges.length; i++) if (net.edges[n.edges[i]].part !== 1) linked = true;
+      if (!linked) linkArrow(f.U * T, (st.driveRow + 0.5) * T, 1);
+    }
     const era = eraOf(st.year), bays = f.U, L = bays * T;
     // Which row holds the bays: read it back from a terminal.
     const t0 = st.terminals[0];
@@ -143,6 +161,13 @@ export function createStationModels(g, P, state) {
   // ------------------------------------------------------------------ train station
   function train(st) {
     const f = enterOf(st);
+    if (st.free) {
+      for (let k = 0; k < st.terminals.length; k++) {
+        const ids = st.terminals[k].nodes, zt = (k + 0.5) * T;
+        if (ids.length > 1 && bare(ids[0], 1)) linkArrow(0, zt, -1);
+        if (ids.length > 1 && bare(ids[ids.length - 1], 1)) linkArrow(f.U * T, zt, 1);
+      }
+    }
     const era = eraOf(st.year), Lt = f.U, P_ = f.V - 1, L = Lt * T;
     const cargoOnly = st.cargo === STATION_CARGO.CARGO, both = st.cargo === STATION_CARGO.BOTH;
     const ph = era === 0 ? 0.55 : 0.95;
@@ -371,6 +396,7 @@ export function createStationModels(g, P, state) {
   // ------------------------------------------------------------------ depots
   function depot(d) {
     const f = enterOf(d);
+    if (d.free && d.node && bare(d.node, 0)) linkArrow(f.U * T, f.V * T / 2, 1);
     const era = eraOf(d.year), old = era <= 1;
     const W = f.U * T, H = f.V * T;
     if (d.mode === MODE.ROAD || d.mode === MODE.TRAM) {
