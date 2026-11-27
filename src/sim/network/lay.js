@@ -132,14 +132,37 @@ export function createLayer(ctx, B) {
     const d = Math.hypot(x1 - x0, z1 - z0), chord = Math.atan2(z1 - z0, x1 - x0);
     if (d < MIN_LEN) return bad(ERR.INVALID, 'Too short');
     if (d > MAX_LEN) return bad(ERR.TOO_LONG);
-    let h0 = Number.isFinite(cmd.heading) ? cmd.heading : null, h1 = null;
-    if (h0 === null && sN && (!isRoad || sN.edges.length === 1)) h0 = tangentAt(sN, chord, !isRoad);
-    if (eN && (!isRoad || eN.edges.length === 1)) { const t = tangentAt(eN, chord + Math.PI, !isRoad); if (t !== null) h1 = t + Math.PI; }
-    if (!isRoad && sN && sN.edges.length && h0 === null) return bad(ERR.INVALID, 'Track must leave in line with the track it joins');
-    if (!isRoad && eN && eN.edges.length && h1 === null) return bad(ERR.INVALID, 'Track must arrive in line with the track it joins');
+    if (cmd.connect && (!sN || !eN)) return bad(ERR.INVALID, 'Connect joins two existing ' + (isRoad ? 'roads' : 'tracks') + ': start and end on one');
+    // tan0 / tan1: the way already there continues like this (what a join is checked against).
+    let tan0 = null, tan1 = null;
+    if (sN && (!isRoad || sN.edges.length === 1)) tan0 = tangentAt(sN, chord, !isRoad);
+    if (eN && (!isRoad || eN.edges.length === 1)) { const t = tangentAt(eN, chord + Math.PI, !isRoad); if (t !== null) tan1 = t + Math.PI; }
+    if (!isRoad && sN && sN.edges.length && tan0 === null) return bad(ERR.INVALID, 'Track must leave in line with the track it joins');
+    if (!isRoad && eN && eN.edges.length && tan1 === null) return bad(ERR.INVALID, 'Track must arrive in line with the track it joins');
+    // h0 / h1: the tangents the new curve is drawn with.
+    const ctl = Array.isArray(cmd.controls) && pt(cmd.controls[0]) && pt(cmd.controls[1]) ? cmd.controls : null;
+    let h0 = null, h1 = null;
+    if (ctl) { h0 = Math.atan2(ctl[0][1] - z0, ctl[0][0] - x0); h1 = Math.atan2(z1 - ctl[1][1], x1 - ctl[1][0]); }
+    else if (!cmd.straight) {
+      h0 = Number.isFinite(cmd.heading) ? cmd.heading : tan0;
+      h1 = Number.isFinite(cmd.endHeading) ? cmd.endHeading : tan1;
+    }
 
     const xs = out.xs, zs = out.zs, step = isRoad ? STEP_ROAD : STEP_RAIL;
-    const hEnd = shape(x0, z0, x1, z1, h0, h1, step, xs, zs);
+    let hEnd;
+    if (ctl) {
+      const est = Math.hypot(ctl[0][0] - x0, ctl[0][1] - z0) + Math.hypot(ctl[1][0] - ctl[0][0], ctl[1][1] - ctl[0][1]) + Math.hypot(x1 - ctl[1][0], z1 - ctl[1][1]);
+      if (est > MAX_LEN) return bad(ERR.TOO_LONG);
+      const m = Math.max(2, Math.ceil((est + d) * 0.5 / step));
+      for (let i = 0; i <= m; i++) {
+        const t = i / m, u = 1 - t;
+        xs.push(u * u * u * x0 + 3 * u * u * t * ctl[0][0] + 3 * u * t * t * ctl[1][0] + t * t * t * x1);
+        zs.push(u * u * u * z0 + 3 * u * u * t * ctl[0][1] + 3 * u * t * t * ctl[1][1] + t * t * t * z1);
+      }
+      hEnd = h1;
+    } else hEnd = shape(x0, z0, x1, z1, h0, h1, step, xs, zs);
+    if (tan0 !== null) h0 = tan0;
+    if (tan1 !== null) h1 = tan1;
     if (!Number.isFinite(hEnd)) return bad(ERR.INVALID, 'Curve too tight');
     let n = xs.length;
     const kind = out.kind, sel = out.sel, g = out.g, bt = out.bt;
@@ -231,12 +254,27 @@ export function createLayer(ctx, B) {
     if (wet[n - 1] && kind[n - 1] !== K_EXIST) return bad(ERR.WATER, 'End on land');
     const slope = type.maxRise / TILE;
     const fixed = (i) => i === 0 || i === n - 1 || kind[i] === K_EXIST;
-    for (let pass = 0; pass < 6; pass++) {
-      for (let i = 1; i < n; i++) if (!fixed(i)) { const m = seg[i - 1] * slope; if (g[i] > g[i - 1] + m) g[i] = g[i - 1] + m; else if (g[i] < g[i - 1] - m) g[i] = g[i - 1] - m; }
-      for (let i = n - 2; i >= 0; i--) if (!fixed(i)) { const m = seg[i] * slope; if (g[i] > g[i + 1] + m) g[i] = g[i + 1] + m; else if (g[i] < g[i + 1] - m) g[i] = g[i + 1] - m; }
-      if (pass < 5) for (let i = 1; i < n - 1; i++) if (!fixed(i)) g[i] = (g[i - 1] + 2 * g[i] + g[i + 1]) * 0.25;
+    // Feasible band between the fixed points, then the mean of the lowest and highest
+    // slope-limited profiles that hug the (smoothed) terrain inside it: cuts and fills balance.
+    const cum = [0];
+    for (let i = 0; i < n - 1; i++) cum.push(cum[i] + seg[i]);
+    const lo = new Array(n).fill(-Infinity), hi = new Array(n).fill(Infinity);
+    for (let a = 0; a < n; a++) {
+      if (!fixed(a)) continue;
+      for (let i = 0; i < n; i++) {
+        const r = Math.abs(cum[i] - cum[a]) * slope;
+        if (g[a] - r > lo[i]) lo[i] = g[a] - r;
+        if (g[a] + r < hi[i]) hi[i] = g[a] + r;
+      }
     }
-    for (let i = 0; i < n - 1; i++) if (Math.abs(g[i + 1] - g[i]) > seg[i] * slope + 0.02) return bad(ERR.TOO_STEEP);
+    for (let i = 0; i < n; i++) if (lo[i] > hi[i] + 0.02) return bad(ERR.TOO_STEEP);
+    for (let pass = 0; pass < 3; pass++) for (let i = 1; i < n - 1; i++) if (!fixed(i)) g[i] = (g[i - 1] + 2 * g[i] + g[i + 1]) * 0.25;
+    const A = [], Bv = [];
+    for (let i = 0; i < n; i++) { const t = g[i] < lo[i] ? lo[i] : g[i] > hi[i] ? hi[i] : g[i]; A.push(t); Bv.push(t); }
+    for (let i = 1; i < n; i++) { const m = seg[i - 1] * slope; if (A[i] > A[i - 1] + m) A[i] = A[i - 1] + m; if (Bv[i] < Bv[i - 1] - m) Bv[i] = Bv[i - 1] - m; }
+    for (let i = n - 2; i >= 0; i--) { const m = seg[i] * slope; if (A[i] > A[i + 1] + m) A[i] = A[i + 1] + m; if (Bv[i] < Bv[i + 1] - m) Bv[i] = Bv[i + 1] - m; }
+    for (let i = 0; i < n; i++) if (!fixed(i)) g[i] = (Math.max(A[i], lo[i]) + Math.min(Bv[i], hi[i])) * 0.5;
+    for (let i = 0; i < n - 1; i++) if (Math.abs(g[i + 1] - g[i]) > seg[i] * slope + 0.05) return bad(ERR.TOO_STEEP);
 
     // Ground, bridge or tunnel.
     for (let i = 1; i < n - 1; i++) {

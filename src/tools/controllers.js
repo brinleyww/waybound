@@ -220,6 +220,105 @@ export function createPathTool(ctx, id) {
   return tool;
 }
 
+// ------------------------------------------------------------------ free-form roads and track
+
+/** Clicks each drawing mode needs: straight line, three-point curve, four-point curve, chained arcs, join two ends. */
+export const LAY_MODES = Object.freeze({ continuous: 2, straight: 2, curve: 3, complex: 4, connect: 2 });
+
+/**
+ * Road and track at any angle. Every click (or the two ends of a drag) adds a point; when the mode
+ * has its points the curve is built. Continuous and straight carry on from the end point.
+ * @param {object} ctx @param {'road'|'rail'} id
+ */
+export function createLayTool(ctx, id) {
+  const pts = [];
+  let pressed = false, lastX = NaN, lastZ = NaN;
+  const mode = () => (LAY_MODES[ctx.opts.mode] ? ctx.opts.mode : 'continuous');
+  const far = (p, h) => Math.hypot(p[0] - h.x, p[1] - h.z) >= 4;
+  const ang = (a, b) => Math.atan2(b[1] - a[1], b[0] - a[0]);
+  function drop() { pts.length = 0; pressed = false; tool.dragging = false; ctx.invalidate(); }
+
+  function make(to) {
+    const o = ctx.opts, m = mode();
+    const c = id === 'road'
+      ? { type: 'road.lay', roadType: o.roadType, oneWay: !!o.oneWay, busLane: !!o.busLane, tram: o.tram | 0, bridge: o.bridge || 'auto' }
+      : { type: 'rail.lay', railType: o.railType, elec: !!o.elec, bridge: o.bridge || 'auto' };
+    c.from = pts[0]; c.to = to;
+    if (m === 'straight') c.straight = true;
+    else if (m === 'connect') c.connect = true;
+    else if (m === 'curve' || m === 'complex') {
+      if (pts.length < 2) c.straight = true;                       // guide line to the first control point
+      else if (m === 'curve' || pts.length < 3) { c.heading = ang(pts[0], pts[1]); c.endHeading = ang(pts[1], to); }
+      else c.controls = [pts[1], pts[2]];
+    }
+    return c;
+  }
+
+  const tool = {
+    id,
+    dragging: false,
+    defaults() {
+      return id === 'road'
+        ? { roadType: 'country', oneWay: false, busLane: false, tram: 0, bridge: 'auto', mode: 'continuous' }
+        : { railType: 'rail', elec: false, bridge: 'auto', mode: 'continuous' };
+    },
+    enter() { pts.length = 0; pressed = false; tool.dragging = false; },
+    leave() { pts.length = 0; pressed = false; tool.dragging = false; },
+    hoverChanged(tileChanged) {
+      const h = ctx.hover;
+      if (!pts.length) { if (tileChanged) ctx.invalidate(); return; }
+      if (Math.abs(h.x - lastX) + Math.abs(h.z - lastZ) < 0.5) return;
+      lastX = h.x; lastZ = h.z;
+      ctx.invalidate();
+    },
+    optionChanged() { drop(); },
+
+    down() {
+      const h = ctx.hover;
+      pressed = true;
+      if (!pts.length && h.valid) { pts.push([h.x, h.z]); tool.dragging = true; ctx.invalidate(); }
+    },
+
+    up() {
+      if (!pressed) return;
+      pressed = false;
+      const h = ctx.hover;
+      if (!pts.length || !h.valid || !far(pts[pts.length - 1], h)) return;
+      const m = mode();
+      if (pts.length < LAY_MODES[m] - 1) { pts.push([h.x, h.z]); ctx.invalidate(); return; }
+      const r = ctx.commit(make([h.x, h.z]), 'build');
+      if (r && r.ok) {
+        pts.length = 0;
+        if (m === 'continuous' || m === 'straight') pts.push(r.end ? [r.end[0], r.end[1]] : [h.x, h.z]);
+        else tool.dragging = false;
+      }
+      ctx.invalidate();
+    },
+
+    cancel() {
+      if (!pts.length) return false;
+      drop();
+      return true;
+    },
+    rotate() {},
+
+    command() {
+      const h = ctx.hover;
+      if (!pts.length || !h.valid || !far(pts[pts.length - 1], h)) return null;
+      return make([h.x, h.z]);
+    },
+    /** Points placed so far, for the UI hint. */
+    points() { return pts.length; },
+
+    cursorGhost() {
+      const h = ctx.hover;
+      return preview([h.ty * ctx.sim.state.world.size + h.tx]);
+    },
+    fallbackGhost() { return preview([]); },
+  };
+  return tool;
+}
+
 // ------------------------------------------------------------------ stations and depots
 
 /**
@@ -267,6 +366,7 @@ export function createPlaceTool(ctx, id) {
     if (id === 'depot') return { type: 'depot.build', mode: o.mode | 0, tx: ox, ty: oy, rot };
     const kind = stationKind(), def = STATION_TYPES[kind];
     const c = { type: 'station.build', kind, tx: ox, ty: oy, rot };
+    if (ROADSIDE[kind]) { c.x = ctx.hover.x; c.z = ctx.hover.z; }
     const cargo = def.cargo.includes(o.cargo) ? o.cargo : def.cargo[0];
     if (kind === 'train_station') {
       c.cargo = cargo;

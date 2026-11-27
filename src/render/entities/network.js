@@ -338,7 +338,7 @@ export function createNetworkBuilder(ctx) {
   function bridgeNode(n, e, dir, p) {
     const type = e.bridge, b = BRIDGE[type] || BRIDGE[3];
     const ax = F8X[dir], az = F8Z[dir], bx = F8X[(dir + 2) & 7], bz = F8Z[(dir + 2) & 7];
-    const x = (n.tx + 0.5) * TILE, z = (n.ty + 0.5) * TILE, y = n.y;
+    const x = n.x, z = n.z, y = n.y;
     const isRail = n.net === NET.RAIL;
     const W = (isRail ? 2.4 : Math.max(p.l, p.r) + p.side) + 0.35;
     const mid = isRail ? 0 : (p.r - p.l) / 2;            // deck centre relative to the node line
@@ -468,10 +468,10 @@ export function createNetworkBuilder(ctx) {
   // ------------------------------------------------------------------ signals
   function signal(e, ab, kind) {
     const a = net.nodes[e.a], b = net.nodes[e.b];
-    const dir = ab ? e.dir : (e.dir + 4) & 7;
-    const mx = ((a.tx + b.tx) / 2 + 0.5) * TILE, mz = ((a.ty + b.ty) / 2 + 0.5) * TILE;
+    const ang = Math.atan2(b.z - a.z, b.x - a.x) + (ab ? 0 : Math.PI), dir = ang / (Math.PI / 4);
+    const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2;
     const side = 3.0;
-    const x = mx + F8X[(dir + 2) & 7] * side, z = mz + F8Z[(dir + 2) & 7] * side;
+    const x = mx - Math.sin(ang) * side, z = mz + Math.cos(ang) * side;
     let y = (a.y + b.y) / 2;
     if (e.lvl === LVL.GROUND) y = Math.max(y, heightAt(world, x, z));
     g.push();
@@ -558,7 +558,7 @@ export function createNetworkBuilder(ctx) {
   }
 
   function crossingGear(n, dir, p) {
-    const x = (n.tx + 0.5) * TILE, z = (n.ty + 0.5) * TILE;
+    const x = n.x, z = n.z;
     const y = Math.max(n.y, heightAt(world, x, z));
     g.push();
     g.identity().translate(x, y, z).rotY(-dir * Math.PI / 4);
@@ -606,6 +606,13 @@ export function createNetworkBuilder(ctx) {
     g.qd(px, yc + lift, pz, ax, ya + lift, az, bx, yb + lift, bz, bx, yb + lift, bz, 0, 1, 0);
   }
 
+  /** Direction of an edge leaving n in DIR8 units, fractional for free-form edges. */
+  function realDir(n, e, dir) {
+    if (!e.free) return dir;
+    const o = net.nodes[e.a === n.id ? e.b : e.a];
+    return Math.atan2(o.z - n.z, o.x - n.x) / (Math.PI / 4);
+  }
+
   function buildNode(n) {
     if (n.lvl === LVL.TUNNEL) return;
     const edges = net.edges, nodes = net.nodes, isRail = n.net === NET.RAIL;
@@ -626,11 +633,36 @@ export function createNetworkBuilder(ctx) {
       k++;
     }
     if (k === 0) return;
-    px = (n.tx + 0.5) * TILE; pz = (n.ty + 0.5) * TILE; yN = n.y;
+    px = n.x; pz = n.z; yN = n.y;
 
-    let fan = false;
-    for (let i = 0; i < k; i++) { sDL[i] = 0; sDR[i] = 0; }
-    if (k === 1) fan = !isRail;
+    let fan = false, freeNode = false;
+    for (let i = 0; i < k; i++) { sDL[i] = 0; sDR[i] = 0; if (sE[i].free) freeNode = true; }
+    if (freeNode) {
+      // Free-form: ends are mitred where exactly two ways meet; anything else gets a round patch.
+      if (k === 2) {
+        for (let i = 0; i < 2; i++) {
+          const oi = nodes[sOut[i] ? sE[i].b : sE[i].a], oj = nodes[sOut[1 - i] ? sE[1 - i].b : sE[1 - i].a];
+          let ax = oi.x - px, az = oi.z - pz, bx = oj.x - px, bz = oj.z - pz;
+          const la = Math.hypot(ax, az) || 1, lb = Math.hypot(bx, bz) || 1;
+          ax /= la; az /= la; bx /= lb; bz /= lb;
+          const ux = -(az - bz), uz = ax - bx;                 // mitre line: across the through direction
+          const den = ux * -az + uz * ax;
+          let m = Math.abs(den) < 1e-4 ? 0 : (ux * ax + uz * az) / den;
+          m = m > 1 ? 1 : m < -1 ? -1 : m;
+          sDL[i] = -m * sWl[i]; sDR[i] = m * sWr[i];
+        }
+      } else if (!isRail) {
+        g.detail(false);
+        let wide = 0, rad = 0;
+        for (let i = 0; i < k; i++) { const w = Math.max(sWl[i], sWr[i]); if (w > rad) { rad = w; wide = i; } }
+        g.c(surfaceColor(sE[wide], sP[wide]));
+        const gn = n.lvl === LVL.GROUND;
+        for (let s = 0; s < 12; s++) {
+          const a0 = s * Math.PI / 6, a1 = (s + 1) * Math.PI / 6;
+          fanTri(px + Math.cos(a1) * rad, pz + Math.sin(a1) * rad, px + Math.cos(a0) * rad, pz + Math.sin(a0) * rad, LIFT, gn);
+        }
+      }
+    } else if (k === 1) fan = !isRail;
     else if (k === 2) {
       const D = (sDir[1] - sDir[0]) & 7;
       if (D !== 4 && !(corner(0, 1, D, false) && corner(1, 0, 8 - D, false))) {
@@ -670,8 +702,14 @@ export function createNetworkBuilder(ctx) {
     for (let i = 0; i < k; i++) {
       const e = sE[i], out = sOut[i] === 1, dir = sDir[i];
       const other = nodes[out ? e.b : e.a];
-      fx = F8X[dir]; fz = F8Z[dir]; rx = F8X[(dir + 2) & 7]; rz = F8Z[(dir + 2) & 7];
-      hh = HALF8[dir]; dL = sDL[i]; dR = sDR[i];
+      if (e.free) {
+        const ex = other.x - px, ez = other.z - pz, el = Math.hypot(ex, ez) || 1;
+        fx = ex / el; fz = ez / el; rx = -fz; rz = fx; hh = el / 2;
+      } else {
+        fx = F8X[dir]; fz = F8Z[dir]; rx = F8X[(dir + 2) & 7]; rz = F8Z[(dir + 2) & 7];
+        hh = HALF8[dir];
+      }
+      dL = sDL[i]; dR = sDR[i];
       sgn = out ? 1 : -1; sMax = 1; flatEnd = false;
       yM = (yN + other.y) / 2;
       ground = e.lvl === LVL.GROUND;
@@ -708,10 +746,10 @@ export function createNetworkBuilder(ctx) {
     if (bridgeEdge && !groundNode) bridgeNode(n, bridgeEdge, bridgeDir, bridgeProf);
     const yG = groundNode ? Math.max(yN, heightAt(world, px, pz)) : yN;
     if (isRail) {
-      if (elecDir >= 0 && ((elecDir & 3) === 2 ? n.ty : n.tx) % 3 === 0) catenaryMast(px, yG, pz, elecDir, !groundNode);
-      if (k === 1 && !n.depot && sE[0].lvl === LVL.GROUND) bufferStop(px, yG, pz, sDir[0]);
+      if (elecDir >= 0 && (freeNode ? n.id % 4 === 0 : ((elecDir & 3) === 2 ? n.ty : n.tx) % 3 === 0)) catenaryMast(px, yG, pz, elecDir, !groundNode);
+      if (k === 1 && !n.depot && sE[0].lvl === LVL.GROUND) bufferStop(px, yG, pz, realDir(n, sE[0], sDir[0]));
     } else {
-      const along = (i) => ((sDir[i] & 3) === 2 ? n.ty : n.tx);
+      const along = (i) => (freeNode ? n.id >> 1 : (sDir[i] & 3) === 2 ? n.ty : n.tx);
       if (wireDir >= 0 && (along(wireDir) & 1) === 0) {
         const dir = sDir[wireDir], o = sWr[wireDir] - 0.4;
         tramPole(px + F8X[(dir + 2) & 7] * o, yG + LIFT, pz + F8Z[(dir + 2) & 7] * o, dir, o + 1.5);
@@ -722,7 +760,7 @@ export function createNetworkBuilder(ctx) {
         lamp(px + F8X[(dir + 2) & 7] * o, yG + LIFT, pz + F8Z[(dir + 2) & 7] * o, dir, 1.6);
         g.detail(false);
       }
-      if (n.crossing && groundNode) crossingGear(n, sDir[0], sOut[0] ? sP[0] : { l: sP[0].r, r: sP[0].l, side: sP[0].side });
+      if (n.crossing && groundNode) crossingGear(n, realDir(n, sE[0], sDir[0]), sOut[0] ? sP[0] : { l: sP[0].r, r: sP[0].l, side: sP[0].side });
     }
   }
 
@@ -737,6 +775,8 @@ export function createNetworkBuilder(ctx) {
         const a = tileNode[ti], b = tileRail[ti];
         if (a && nodes[a]) buildNode(nodes[a]);
         if (b && nodes[b]) buildNode(nodes[b]);
+        const ex = net.extra && net.extra[ti];
+        if (ex) for (let i = 0; i < ex.length; i++) { const m = nodes[ex[i]]; if (m) buildNode(m); }
         if (world.tflags[ti] & 3) {
           const el = elevated[ti];
           if (el) for (let i = 0; i < el.length; i++) { const m = nodes[el[i]]; if (m) buildNode(m); }

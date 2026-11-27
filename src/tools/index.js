@@ -11,7 +11,7 @@
 import { ERR, ERR_TEXT, TILE } from '../sim/core/index.js';
 import { createInput } from './input.js';
 import {
-  createPathTool, createPlaceTool, createSignalTool, createTerraformTool, createBulldozeTool, createSelectTool,
+  createPathTool, createLayTool, createPlaceTool, createSignalTool, createTerraformTool, createBulldozeTool, createSelectTool,
 } from './controllers.js';
 
 /**
@@ -126,8 +126,8 @@ export function createTools(app, opts = {}) {
 
   const controllers = {
     select: createSelectTool(ctx),
-    road: createPathTool(ctx, 'road'),
-    rail: createPathTool(ctx, 'rail'),
+    road: createLayTool(ctx, 'road'),
+    rail: createLayTool(ctx, 'rail'),
     upgrade: createPathTool(ctx, 'upgrade'),
     signal: createSignalTool(ctx),
     station: createPlaceTool(ctx, 'station'),
@@ -366,6 +366,7 @@ export function createTools(app, opts = {}) {
     const o = tools.active.opts;
     if (quiet && o[key] === value) return;
     o[key] = value;
+    if (key === 'mode') { const c = controllers[tools.active.id]; if (c && c.optionChanged) c.optionChanged(); }
     if (!quiet) previewDirty = true;
     app.bus.emit('tool:changed', tools.active);
   }

@@ -168,3 +168,52 @@ test('a saved game with free-form ways loads and routes the same', () => {
   assert.deepEqual(Array.from(got.edges), Array.from(want.edges));
   assert.ok(Math.abs(got.time - want.time) < 1e-9);
 });
+
+// ------------------------------------------------------------------------------------------
+// Whole game: buses on a free-form road between two towns.
+
+import { newGame } from '../src/sim/index.js';
+import { CARGO_ID, LEDGER } from '../src/sim/core/index.js';
+import { live as liveOf, buildBusStop, buildRoadDepot, openLine, ledgerSum } from '../tools/playbook.mjs';
+
+test('whole game: a curved free-form road joins two towns and buses earn on it', () => {
+  const sim = newGame({ seed: 4107, strict: true, options: { size: 192, climate: 'temperate', hilliness: 0.25, water: 0.45, townCount: 8, industryDensity: 0.8, difficulty: 'easy', sandbox: true, startYear: 1850 } });
+  const st = sim.state, net = st.net, api = sim.api.network;
+  const towns = liveOf(st.towns);
+  // Outermost street node of town a in the direction of town b.
+  const edgeNode = (a, b) => {
+    const dx = b.tx - a.tx, dy = b.ty - a.ty, l = Math.hypot(dx, dy);
+    let best = null, bs = -Infinity;
+    for (const n of net.nodes) {
+      if (!n || n.net !== NET.ROAD || n.edges.length !== 1) continue;
+      const rx = n.tx - a.tx, ry = n.ty - a.ty;
+      if (Math.hypot(rx, ry) > 14) continue;
+      const s = (rx * dx + ry * dy) / l;
+      if (s > bs) { bs = s; best = n; }
+    }
+    return best;
+  };
+  let pair = null, freeEdges = 0;
+  for (let i = 0; i < towns.length && !pair; i++) for (let j = 0; j < towns.length && !pair; j++) {
+    if (i === j) continue;
+    const a = towns[i], b = towns[j];
+    if (Math.hypot(a.tx - b.tx, a.ty - b.ty) > 70) continue;
+    const na = edgeNode(a, b), nb = edgeNode(b, a);
+    if (!na || !nb) continue;
+    const r = sim.exec({ type: 'road.lay', from: [na.x, na.z], to: [nb.x, nb.z], roadType: 'country' });
+    if (r.ok && api.findPath(MODE.ROAD, api.nodeAt(NET.ROAD, a.tx, a.ty), api.nodeAt(NET.ROAD, b.tx, b.ty))) pair = [a, b];
+  }
+  assert.ok(pair, 'some pair of towns could be joined by one free-form curve');
+  for (const e of net.edges) if (e && e.free) freeEdges++;
+  assert.ok(freeEdges > 10);
+  const [a, b] = pair;
+  const stopA = buildBusStop(sim, a), stopB = buildBusStop(sim, b);
+  assert.ok(stopA && stopB);
+  const depot = buildRoadDepot(sim, a.tx, a.ty, net.stations[stopA].terminals[0].node);
+  assert.ok(depot);
+  const model = sim.api.vehicles.available(st.calendar.year, { mode: MODE.ROAD, kind: 'bus' })[0];
+  openLine(sim, MODE.ROAD, 'Curve coach', stopA, stopB, depot, [model.key], 4);
+  sim.runDays(500);
+  assert.ok(st.econ.delivered[CARGO_ID.PAX] > 0, 'passengers arrived over the curved road');
+  assert.ok(ledgerSum(st, LEDGER.INCOME_ROAD) > 0);
+});

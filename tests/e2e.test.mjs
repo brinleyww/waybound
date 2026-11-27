@@ -233,7 +233,7 @@ function toolRig(setup = {}) {
       depotAt: () => 0,
       node: (id) => nodes[id] || null,
     };
-    const types = ['road.build', 'rail.build', 'road.upgrade', 'rail.upgrade', 'net.remove', 'signal.build', 'signal.remove', 'station.build', 'depot.build',
+    const types = ['road.lay', 'rail.lay', 'road.build', 'rail.build', 'road.upgrade', 'rail.upgrade', 'net.remove', 'signal.build', 'signal.remove', 'station.build', 'depot.build',
       'terraform.raise', 'terraform.lower', 'terraform.level', 'terraform.smooth'];
     for (const type of types) {
       sim.commands.register(type, (_s, cmd) => {
@@ -326,6 +326,7 @@ test('tools: contract surface', () => {
   assert.equal(r.tools.active.id, 'select');
 });
 
+const near = (p, tx, ty) => Math.abs(p[0] - (tx + 0.5) * 16) < 16 && Math.abs(p[1] - (ty + 0.5) * 16) < 16;
 test('tools: road drag previews with dry runs, then builds on release', () => {
   const r = toolRig();
   r.tools.setTool('road', { roadType: 'street_s' });
@@ -335,21 +336,19 @@ test('tools: road drag previews with dry runs, then builds on release', () => {
 
   r.down(5, 5); r.move(9, 7); r.frame();
   const dry = r.dry().at(-1);
-  assert.equal(dry.type, 'road.build');
-  assert.deepEqual(dry.path, route8(5, 5, 9, 7));
+  assert.equal(dry.type, 'road.lay');
+  assert.ok(near(dry.from, 5, 5) && near(dry.to, 9, 7), 'a free-form curve between the two world points');
   assert.deepEqual([dry.roadType, dry.oneWay, dry.busLane, dry.tram, dry.bridge], ['street_s', false, false, 0, 'auto']);
   assert.equal(r.real().length, 0);
   const pv = r.last('tool:preview');
   assert.deepEqual([pv.ok, pv.cost, pv.error, pv.message], [true, 1000, null, '']);
   assert.equal(r.calls.ghost.at(-1).valid, true);
 
-  r.tools.rotate(); r.frame();
-  assert.deepEqual(r.dry().at(-1).path, route8(5, 5, 9, 7, true), 'T bends the route the other way');
 
   r.up(9, 7);
   const built = r.real();
   assert.equal(built.length, 1);
-  assert.deepEqual(built[0].path, route8(5, 5, 9, 7, true));
+  assert.equal(built[0].type, 'road.lay');
   assert.equal(built[0].dryRun, undefined);
   assert.equal(r.last('tool:done').id, 'road');
   assert.equal(r.last('tool:done').result.ok, true);
@@ -365,8 +364,8 @@ test('tools: dry runs are throttled and skipped when nothing changed', () => {
   assert.ok(r.dry().length <= 5, 'at most 20 dry runs per second, got ' + r.dry().length + ' in 0.2 s');
   r.frame();
   const settled = r.dry().length;
-  for (let i = 0; i < 20; i++) { r.move(42, 2, { clientX: 42 * PX + (i % 9) }); r.frame(); } // same tile
-  assert.equal(r.dry().length, settled, 'moving inside one tile does not re-run the command');
+  for (let i = 0; i < 20; i++) { r.move(42, 2); r.frame(); } // same spot
+  assert.equal(r.dry().length, settled, 'a cursor that stays put does not re-run the command');
   r.sim.state.ver.road++;
   r.frame();
   assert.equal(r.dry().length, settled + 1, 'a network change re-validates the ghost');
@@ -377,11 +376,13 @@ test('tools: click, click builds and chains from the end point; right click canc
   r.tools.setTool('rail', { railType: 'rail', elec: true });
   r.down(10, 10); r.up(10, 10);                 // click: anchor
   r.move(16, 10); r.frame();
-  assert.deepEqual(r.dry().at(-1), { type: 'rail.build', path: [[10, 10], [16, 10]], railType: 'rail', elec: true, bridge: 'auto', dryRun: true });
+  const leg = r.dry().at(-1);
+  assert.deepEqual([leg.type, leg.railType, leg.elec, leg.bridge, leg.dryRun], ['rail.lay', 'rail', true, 'auto', true]);
+  assert.ok(near(leg.from, 10, 10) && near(leg.to, 16, 10));
   r.down(16, 10); r.up(16, 10);                 // click: build
   assert.equal(r.real().length, 1);
   r.move(16, 20); r.frame();
-  assert.deepEqual(r.dry().at(-1).path, [[16, 10], [16, 20]], 'the next leg starts where the last one ended');
+  assert.ok(near(r.dry().at(-1).from, 16, 10) && near(r.dry().at(-1).to, 16, 20), 'the next leg starts where the last one ended');
   r.down(30, 30, { button: 2 }); r.up(30, 30, { button: 2 });   // right click: drop the anchor
   r.move(20, 20); r.frame();
   assert.equal(r.tools.active.id, 'rail');
@@ -393,7 +394,7 @@ test('tools: click, click builds and chains from the end point; right click canc
 test('tools: failed and unaffordable previews are red, failed builds explain themselves', () => {
   const r = toolRig({
     options: { sandbox: false },
-    answers: { 'road.build': (cmd) => (cmd.path[1][0] > 40 ? fail(ERR.TOO_STEEP, null, { preview: { tiles: [], bad: [7], segs: [], boxes: [] } }) : ok({ cost: cmd.path[1][0] > 20 ? 9e9 : 500 })) },
+    answers: { 'road.lay': (cmd) => (cmd.to[0] > 40 * 16 ? fail(ERR.TOO_STEEP, null, { preview: { tiles: [], bad: [7], segs: [], boxes: [] } }) : ok({ cost: cmd.to[0] > 20 * 16 ? 9e9 : 500 })) },
   });
   r.tools.setTool('road');
   r.down(2, 2); r.move(50, 2); r.frame();
@@ -406,7 +407,6 @@ test('tools: failed and unaffordable previews are red, failed builds explain the
   pv = r.last('tool:preview');
   assert.deepEqual([pv.ok, pv.error, pv.cost, pv.affordable], [false, ERR.NO_MONEY, 9e9, false]);
   assert.equal(r.calls.ghost.at(-1).valid, false);
-  assert.ok(r.calls.ghost.at(-1).preview.tiles.length === 29, 'without a preview from the command the tool draws the path tiles');
 
   r.move(50, 2); r.frame(); r.up(50, 2);
   assert.deepEqual(r.calls.sounds, ['error']);
@@ -812,7 +812,7 @@ test('tools: detach removes every listener and clears the overlays', () => {
   r.tools.attach(r.sim);
   r.tools.setTool('road');
   r.down(1, 1); r.move(4, 1); r.frame();
-  assert.equal(r.dry().at(-1).type, 'road.build', 'tools work again after a new attach');
+  assert.equal(r.dry().at(-1).type, 'road.lay', 'tools work again after a new attach');
 });
 
 // =============================================================================================

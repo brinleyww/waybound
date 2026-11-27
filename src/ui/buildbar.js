@@ -121,6 +121,17 @@ export function createBuildBar(ctx) {
     if (!opts.some((o) => o[0] === store.bridge)) store.bridge = 'auto';
     return select(opts, store.bridge, (v) => { store.bridge = v; setOpt('bridge', v); });
   }
+  const LAY_MODES = [
+    ['continuous', 'Continuous: each click carries on in a smooth arc'],
+    ['straight', 'Straight line: two clicks'],
+    ['curve', 'Curve: start, bend point, end'],
+    ['complex', 'Complex curve: start, two bend points, end'],
+    ['connect', 'Connect: join two existing ends smoothly'],
+  ];
+  function modeSelect(store) {
+    if (!LAY_MODES.some((m) => m[0] === store.mode)) store.mode = 'continuous';
+    return field('Draw', select(LAY_MODES, store.mode, (v) => { store.mode = v; setOpt('mode', v); }));
+  }
   const perTile = (base) => money(price(base)) + ' per tile';
   const depotItem = (mode, anchor) => {
     const d = DEPOT_TYPES[mode];
@@ -140,7 +151,7 @@ export function createBuildBar(ctx) {
       const roadOpts = (key) => {
         const t = ROAD_TYPES.find((r) => r.key === key);
         s.roadType = key;
-        return { roadType: key, oneWay: t.oneWay || s.oneWay, busLane: s.busLane && t.lanes >= 2 && y >= BUS_LANE_YEAR, tram: t.tramOk ? s.tram : 0, bridge: s.bridge };
+        return { roadType: key, oneWay: t.oneWay || s.oneWay, busLane: s.busLane && t.lanes >= 2 && y >= BUS_LANE_YEAR, tram: t.tramOk ? s.tram : 0, bridge: s.bridge, mode: s.mode || 'continuous' };
       };
       const roads = ROAD_TYPES.map((t) => item({
         label: t.name, sub: perTile(t.cost) + ', ' + t.speed + ' km/h', icon: 'road', year: t.yearFrom, tool: 'road',
@@ -152,7 +163,7 @@ export function createBuildBar(ctx) {
       busLane.input.disabled = y < BUS_LANE_YEAR;
       return [
         group('Roads', roads),
-        options((a) => a.id === 'road' && !a.opts.tram, oneWay, busLane, bridgeSelect(s, 1)),
+        options((a) => a.id === 'road' && !a.opts.tram, modeSelect(s), oneWay, busLane, bridgeSelect(s, 1)),
         group('Change existing roads',
           item({ label: 'Upgrade to the chosen road', sub: 'Drag along a road', icon: 'upgrade', tool: 'upgrade', opts: () => ({ target: 'road', roadType: s.roadType }), match: (a) => a.id === 'upgrade' && a.opts.target === 'road' && !a.opts.tram && !a.opts.busLane }),
           item({ label: 'Add bus lanes', sub: perTile(BUS_LANE_COST), icon: 'upgrade', year: BUS_LANE_YEAR, tool: 'upgrade', opts: () => ({ target: 'road', busLane: true }), match: (a) => a.id === 'upgrade' && a.opts.target === 'road' && !!a.opts.busLane })),
@@ -183,7 +194,7 @@ export function createBuildBar(ctx) {
 
     rail() {
       const y = year(), s = sel.rail, t = sel.train;
-      const railOpts = (key) => { s.railType = key; return { railType: key, elec: s.elec && y >= CATENARY_YEAR, bridge: s.bridge }; };
+      const railOpts = (key) => { s.railType = key; return { railType: key, elec: s.elec && y >= CATENARY_YEAR, bridge: s.bridge, mode: s.mode || 'continuous' }; };
       const elec = toggle('Electrified (' + perTile(CATENARY_COST) + ')', s.elec, (on) => { s.elec = on; setOpt('elec', on); }, y < CATENARY_YEAR ? 'From ' + CATENARY_YEAR : 'Overhead wire for electric trains');
       elec.input.disabled = y < CATENARY_YEAR;
       const st = STATION_TYPES.train_station;
@@ -194,7 +205,7 @@ export function createBuildBar(ctx) {
           tip: 'Curves slow trains to ' + r.curveSpeed + ' km/h. Tunnels cost ' + moneyShort(price(TUNNEL.costRail)) + ' per tile.',
           opts: () => railOpts(r.key), match: (a) => a.id === 'rail' && a.opts.railType === r.key,
         }))),
-        options((a) => a.id === 'rail', elec, bridgeSelect(s, 2)),
+        options((a) => a.id === 'rail', modeSelect(s), elec, bridgeSelect(s, 2)),
         group('Signals',
           item({ label: 'Block signal', sub: money(price(SIGNAL_COST)), icon: 'signal', tool: 'signal', tip: 'A train passes only when the track to the next signal is free', opts: () => ({ kind: 'block' }), match: (a) => a.id === 'signal' && a.opts.kind === 'block' && !a.opts.remove }),
           item({ label: 'One-way signal', sub: money(price(SIGNAL_COST)), icon: 'signal', tool: 'signal', tip: 'Like a block signal, and trains may not pass it from behind', opts: () => ({ kind: 'oneway' }), match: (a) => a.id === 'signal' && a.opts.kind === 'oneway' && !a.opts.remove }),
