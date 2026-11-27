@@ -18,6 +18,7 @@ import {
   demandSlots, levelYearCap, carEra, heatingEra, TOWN_GRIDS, COM_JOBS_PER_RES, IND_JOBS_PER_RES, TOWN_EMIT_RES,
   TOWN_EMIT_IND, TOWN_STORE_MONTHS,
 } from './data.js';
+import { createOrganic } from './organic.js';
 
 const STREET_MAX_STEP = 1.5;    // metres of height change per tile a new street accepts
 const STREET_MAX_DEV = 2.5;     // metres a tile may sit off the straight grade (more would need a bridge or cutting)
@@ -41,6 +42,7 @@ export function createTowns(ctx) {
   let streetRoads = 0;            // out-parameter of streetCheck: tiles of the segment that are road already
   let cells = null, cellDist = null, cellGen = -1, territoryGen = 0;
   let plan = null;                // while a town is being created: the size it is laid out for
+  const organic = createOrganic(ctx);
 
   function onGrid(town, x, y) { return mod(x - town.tx, town.gx) === 0 || mod(y - town.ty, town.gy) === 0; }
   function cheb(town, x, y) { return Math.max(Math.abs(x - town.tx), Math.abs(y - town.ty)); }
@@ -134,6 +136,8 @@ export function createTowns(ctx) {
 
   /** Build one more street segment, nearest the centre first. @returns {boolean} */
   function expand(town, wide) {
+    // Organic towns grow curved streets; the grid below remains for sims without the real network.
+    if (town.organic) return organic.expand(town, wide, plan !== null ? plan.radius * 1.7 + 6 : 0, plan !== null);
     const open = town.open;
     if (open.length === 0) {
       if (town.rescan === cal.year) return false;
@@ -263,7 +267,7 @@ export function createTowns(ctx) {
     if (town) {
       town.zoneCount[zone]--;
       applyPop(town, zone, -pop);
-      if (!onGrid(town, b.tx[i], b.ty[i]) && town.lots.indexOf(ti) < 0) town.lots.push(ti);
+      if ((town.organic || !onGrid(town, b.tx[i], b.ty[i])) && town.lots.indexOf(ti) < 0) town.lots.push(ti);
     }
     return true;
   }
@@ -310,16 +314,16 @@ export function createTowns(ctx) {
       demand: [], growth: { rate: 0, pax: 0, goods: 0, reach: 0, emissions: 0, traffic: 0 },
       paxMade: 0, paxMoved: 0, lastPaxMade: 0, lastPaxMoved: 0, rating: 0.3, traffic: 0, emissions: 0, history: [],
       jobsCom: 0, jobsInd: 0, gx: grid[0], gy: grid[1], streets: 0, lots: [], open: [], growAcc: 0, milestone: 0,
-      rescan: 0, penalty: 0,
+      rescan: 0, penalty: 0, organic: organic.available() && state.options.gridTowns !== true, tips: [],
     };
     tableAdd(state.towns, town);
     const target = Math.round(START_POP_MIN + (START_POP_MAX - START_POP_MIN) * clamp01(site.size));
     const wide = target >= WIDE_TOWN_POP;
     plan = { pop: target, radius: 0.36 * Math.sqrt(target) };
-    pushAround(town, 0, 0);
+    if (!town.organic) pushAround(town, 0, 0);
     let stuck = 0, built = 0;
-    for (let guard = 0; guard < 20000 && town.pop < target && stuck < 3; guard++) {
-      if (town.lots.length < LOW_LOTS) {
+    for (let guard = 0; guard < 20000 && town.pop < target && stuck < (town.organic ? 40 : 3); guard++) {
+      if (town.lots.length < (town.organic ? 22 : LOW_LOTS)) {
         if (expand(town, wide)) { stuck = 0; if (++built % 8 === 0) yield town; } else if (town.lots.length === 0) stuck++;
       }
       if (town.lots.length > 0) placeBuilding(town, true);

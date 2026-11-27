@@ -109,9 +109,23 @@ export function createBuildingBuilder(ctx) {
     const era = eraOf(b.year[i] || state.calendar.year);
     const seed = (style + 1) * 7919 + tx * 73856093 + ty * 19349663;
     const r1 = rnd(seed), r2 = rnd(seed + 11), r3 = rnd(seed + 23), r4 = rnd(seed + 37);
-    const heading = b.rot[i] * Math.PI / 2;
-    ch = Math.cos(heading); sh = Math.sin(heading);
+    let heading = b.rot[i] * Math.PI / 2;
     cxw = (tx + 0.5) * TILE; czw = (ty + 0.5) * TILE;
+    // Beside a free-form street the house turns to face it and keeps an even distance from the kerb.
+    const api = ctx.sim && ctx.sim.api.network, near = api && api.nearestEdge ? api.nearestEdge(0, cxw, czw, 30) : null;
+    const edge = near && state.net.edges[near.edge];
+    if (edge && edge.free) {
+      const na = state.net.nodes[edge.a], nb = state.net.nodes[edge.b];
+      const px = na.x + (nb.x - na.x) * near.t, pz = na.z + (nb.z - na.z) * near.t;
+      const dx = px - cxw, dz = pz - czw, d = Math.hypot(dx, dz);
+      if (d > 3) {
+        heading = Math.atan2(dz, dx);
+        let shift = d - 14.5;
+        shift = shift > 5 ? 5 : shift < -4 ? -4 : shift;
+        cxw += dx / d * shift; czw += dz / d * shift;
+      }
+    }
+    ch = Math.cos(heading); sh = Math.sin(heading);
     const lo = tileMinHeight(world, tx, ty);
     const sink = tileHeight(world, tx, ty) - lo + 0.3;      // walls start below the lowest corner of the lot
     baseY = lo - 0.3;

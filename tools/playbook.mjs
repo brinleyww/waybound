@@ -115,6 +115,16 @@ export function connectByRoad(sim, a, b, roadType = 'country') {
     return !!(na && nb && api.findPath(MODE.ROAD, na, nb) && api.findPath(MODE.ROAD, nb, na));
   };
   if (linked()) return true;
+  // Free-form first: one curve between street ends of the two towns that face each other.
+  if (sim.commands.has('road.lay')) {
+    const net = sim.state.net;
+    const ends = (t, o) => net.nodes.filter((n) => n && n.net === NET.ROAD && n.lvl === 0 && n.edges.length <= 2 && !n.station && Math.hypot(n.tx - t.tx, n.ty - t.ty) < 40)
+      .sort((p, q) => Math.hypot(p.tx - o.tx, p.ty - o.ty) - Math.hypot(q.tx - o.tx, q.ty - o.ty)).filter((_, i) => i % 3 === 0).slice(0, 7);
+    for (const na of ends(a, b)) for (const nb of ends(b, a)) for (const straight of [true, false]) {
+      const cmd = { type: 'road.lay', from: [na.x, na.z], to: [nb.x, nb.z], roadType, bridge: 'auto', straight };
+      if (sim.exec({ ...cmd, dryRun: true }).ok && sim.exec(cmd).ok && linked()) return true;
+    }
+  }
   for (const diagFirst of [false, true]) {
     const cmd = { type: 'road.build', path: route8(a.tx, a.ty, b.tx, b.ty, diagFirst), roadType, bridge: 'auto' };
     if (sim.exec({ ...cmd, dryRun: true }).ok && sim.exec(cmd).ok && linked()) return true;
@@ -144,6 +154,27 @@ export function buildBusStop(sim, town, avoid = 0) {
 /** A depot of a road-bound mode beside a street, with a way to `targetNode`. */
 export function buildRoadDepot(sim, cx, cy, targetNode, mode = MODE.ROAD) {
   const api = sim.api.network, n = sim.state.world.size;
+  // Any-angle depot beside a street, door toward it.
+  if (sim.commands.has('road.lay') && (mode === MODE.ROAD || mode === MODE.TRAM)) {
+    const net = sim.state.net;
+    const near = net.nodes.filter((m) => m && m.net === NET.ROAD && m.lvl === 0 && m.edges.length === 2 && !m.station && !m.crossing && Math.hypot(m.tx - cx, m.ty - cy) < 14)
+      .sort((p, q) => Math.hypot(p.tx - cx, p.ty - cy) - Math.hypot(q.tx - cx, q.ty - cy));
+    for (const m of near) {
+      const o = net.nodes[net.edges[m.edges[0]].a === m.id ? net.edges[m.edges[0]].b : net.edges[m.edges[0]].a];
+      const l = Math.hypot(o.x - m.x, o.z - m.z) || 1, px = -(o.z - m.z) / l, pz = (o.x - m.x) / l;
+      for (const side of [1, -1]) {
+        const x = m.x + px * 21 * side, z = m.z + pz * 21 * side;
+        const cmd = { type: 'depot.build', mode, x, z, angle: Math.atan2(m.z - z, m.x - x) };
+        const dry = sim.exec({ ...cmd, dryRun: true });
+        if (!dry.ok || !dry.joins) continue;
+        const r = sim.exec(cmd);
+        if (!r.ok) continue;
+        const depot = net.depots[r.depot];
+        if (depot.node && api.findPath(MODE.ROAD, depot.node, targetNode) && api.findPath(MODE.ROAD, targetNode, depot.node)) return r.depot;
+        sim.exec({ type: 'depot.remove', depot: r.depot });
+      }
+    }
+  }
   for (const [tx, ty] of spiral(cx, cy, 12)) {
     if (tx < 2 || ty < 2 || tx >= n - 2 || ty >= n - 2 || !sim.api.world.isBuildable(tx, ty)) continue;
     for (let rot = 0; rot < 4; rot++) {
