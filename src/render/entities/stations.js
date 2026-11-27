@@ -32,7 +32,7 @@ export function frameOf(o, out) {
   if (!o.free) return siteFrame(o.tx, o.ty, o.w, o.h, o.rot, out);
   const c = Math.cos(o.angle), s = Math.sin(o.angle);
   out.fx = c; out.fy = s; out.sx = -s; out.sy = c; out.cx = o.ox; out.cz = o.oz;
-  out.U = o.depth || o.lenTiles; out.V = o.depth ? 1 : o.terminals.length + 1;
+  out.U = o.fu || o.depth || o.lenTiles; out.V = o.fv || (o.depth ? 1 : o.terminals.length + 1);
   return out;
 }
 /** World point -> local metres of a frame. */
@@ -117,7 +117,7 @@ export function createStationModels(g, P, state) {
 
   // ------------------------------------------------------------------ truck station
   function truck(st) {
-    const f = enter(st.tx, st.ty, st.w, st.h, st.rot, st.y);
+    const f = enterOf(st);
     const era = eraOf(st.year), bays = f.U, L = bays * T;
     // Which row holds the bays: read it back from a terminal.
     const t0 = st.terminals[0];
@@ -279,7 +279,7 @@ export function createStationModels(g, P, state) {
 
   // ------------------------------------------------------------------ airport
   function airport(st) {
-    const f = enter(st.tx, st.ty, st.w, st.h, st.rot, st.y);
+    const f = enterOf(st);
     const a = AIRPORT_SIZES[st.size] || AIRPORT_SIZES[0];
     const era = eraOf(st.year);
     const W = f.U * T, H = f.V * T;

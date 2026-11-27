@@ -232,3 +232,29 @@ test('any-angle train station and depot: platforms at 30 degrees, track joins bo
   assert.ok(st.tiles.every((ti) => sim.state.world.occ[ti] !== 3 || sim.state.world.occId[ti] !== st.id));
   assert.equal(sim.exec({ type: 'depot.remove', depot: d.id }).ok, true);
 });
+
+test('any-angle truck station joins the road in front; any-angle airport has its runway along the angle', () => {
+  const sim = rig({ year: 1950 }), net = sim.state.net, api = sim.api.network;
+  const road = sim.exec({ type: 'road.lay', from: [200, 300], to: [520, 420], roadType: 'country' });
+  assert.equal(road.ok, true);
+  const m = net.nodes[road.nodes[20]], h = Math.atan2(120, 320);
+  // Yard 3 bays long beside the road, its open end 0.45 tile from the road node.
+  const ang = h + Math.PI / 2;
+  const cx = m.x - Math.cos(ang) * (1.5 + 0.45) * TILE + Math.sin(ang) * 8, cz = m.z - Math.sin(ang) * (1.5 + 0.45) * TILE - Math.cos(ang) * 8;
+  const r = sim.exec({ type: 'station.build', kind: 'truck_station', bays: 3, x: cx, z: cz, angle: ang });
+  assert.equal(r.ok, true, r.message || r.error);
+  const st = net.stations[r.station];
+  assert.equal(st.terminals.length, 3);
+  for (const t of st.terminals) assert.ok(api.findPath(MODE.ROAD, road.startNode, t.node) && api.findPath(MODE.ROAD, t.node, road.endNode), 'every bay is reachable both ways');
+  const before = live(net.nodes);
+  assert.equal(sim.exec({ type: 'station.remove', station: st.id }).ok, true);
+  assert.equal(live(net.nodes), before - 6);
+
+  const a = sim.exec({ type: 'station.build', kind: 'airport', size: 0, x: 620, z: 720, angle: 0.6 });
+  assert.equal(a.ok, true, a.message || a.error);
+  const ap = net.stations[a.station], rw = ap.runway;
+  assert.ok(Math.abs(Math.atan2(rw.bz - rw.az, rw.bx - rw.ax) - 0.6) < 1e-6);
+  assert.ok(Math.abs(Math.hypot(rw.bx - rw.ax, rw.bz - rw.az) - rw.len) < 1e-6);
+  assert.ok(ap.terminals.length >= 1 && ap.tiles.length > 30);
+  assert.equal(sim.exec({ type: 'station.remove', station: ap.id }).ok, true);
+});

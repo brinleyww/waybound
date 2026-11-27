@@ -363,7 +363,8 @@ export function createPlaceTool(ctx, id) {
   /** Train stations and road, tram and rail depots stand at any angle. */
   function angled() {
     if (id === 'depot') { const m = ctx.opts.mode | 0; return m === MODE.ROAD || m === MODE.TRAM || m === MODE.RAIL; }
-    return stationKind() === 'train_station';
+    const k = stationKind();
+    return k === 'train_station' || k === 'truck_station' || k === 'airport';
   }
   /** Angle in radians: the player's (T turns by 15 degrees), or lined up with the nearest road or track. */
   function autoAngle() {
@@ -371,6 +372,11 @@ export function createPlaceTool(ctx, id) {
     if (id === 'depot') {
       const netId = (ctx.opts.mode | 0) === MODE.RAIL ? NET.RAIL : NET.ROAD;
       const n = api.nearestNode ? nodes[api.nearestNode(netId, h.x, h.z, 40)] : null;
+      return n && Math.hypot(n.x - h.x, n.z - h.z) > 1 ? Math.atan2(n.z - h.z, n.x - h.x) : 0;
+    }
+    if (stationKind() === 'airport') return 0;
+    if (stationKind() === 'truck_station') {
+      const n = api.nearestNode ? nodes[api.nearestNode(NET.ROAD, h.x, h.z, 60)] : null;
       return n && Math.hypot(n.x - h.x, n.z - h.z) > 1 ? Math.atan2(n.z - h.z, n.x - h.x) : 0;
     }
     const near = api.nearestEdge ? api.nearestEdge(NET.RAIL, h.x, h.z, 90) : null, e = near && edges[near.edge];
@@ -398,12 +404,14 @@ export function createPlaceTool(ctx, id) {
       c.x = ctx.hover.x; c.z = ctx.hover.z; c.angle = angle();
     } else if (kind === 'truck_station') {
       c.bays = clamp(o.bays | 0 || def.bays[0], def.bays[0], def.bays[1]);
+      c.x = ctx.hover.x; c.z = ctx.hover.z; c.angle = angle();
     } else if (kind === 'harbour') {
       c.cargo = cargo;
       c.docks = clamp(o.docks | 0 || 1, def.docks[0], def.docks[1]);
     } else if (kind === 'airport') {
       c.cargo = cargo;
       c.size = clamp(o.size | 0, 0, AIRPORT_SIZES.length - 1);
+      c.x = ctx.hover.x; c.z = ctx.hover.z; c.angle = angle();
     }
     return c;
   }

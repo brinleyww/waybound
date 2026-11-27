@@ -504,7 +504,8 @@ export function createStations(ctx, B) {
     }
     return { tiles, out, tx: x0, ty: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
   }
-  function checkList(tiles, preview) {
+  /** okOcc: an occupancy the site may sit beside (the road or track it serves keeps those tiles). */
+  function checkList(tiles, preview, okOcc) {
     let error = null;
     for (let k = 0; k < tiles.length; k++) {
       const ti = tiles[k], x = ti % N, y = (ti / N) | 0;
@@ -512,6 +513,7 @@ export function createStations(ctx, B) {
       let code = null;
       if (!inBuildBounds(world, x, y)) code = ERR.OUT_OF_BOUNDS;
       else if (world.water[ti] !== WATER.NONE) code = ERR.WATER;
+      else if (okOcc !== undefined && world.occ[ti] === okOcc) code = null;
       else if (world.occ[ti] !== OCC.NONE || (world.tflags[ti] & (TFLAG.NO_BUILD | TFLAG.BRIDGE_ABOVE | TFLAG.TUNNEL_BELOW))) code = ERR.OCCUPIED;
       if (code) { preview.bad.push(ti); error = error || code; }
     }
@@ -556,7 +558,7 @@ export function createStations(ctx, B) {
     levelList(box.tiles, fl.y, false);
     const st = newStation(spec, box.tx, box.ty, box.w, box.h, 0, fl.y, cmd);
     st.tiles = box.tiles; st.x = cmd.x; st.z = cmd.z;
-    st.free = true; st.angle = cmd.angle; st.ox = F.cx; st.oz = F.cz;
+    st.free = true; st.angle = cmd.angle; st.ox = F.cx; st.oz = F.cz; st.fu = L; st.fv = P + 1;
     for (let v = 0; v < P; v++) {
       const ids = [];
       for (let u = 0; u < L; u++) {
@@ -577,6 +579,91 @@ export function createStations(ctx, B) {
     return ok({ cost, preview, station: st.id });
   }
 
+  /** Truck station at any angle: a driveway row and a row of bays; the driveway end joins the road in front. */
+  function buildTruckAngled(cmd, spec) {
+    const preview = emptyPreview(), bays = spec.bays;
+    const F = aframe(cmd.x, cmd.z, bays, 2, cmd.angle), box = frameTiles(F);
+    if (box.out) return fail(ERR.OUT_OF_BOUNDS, null, { preview });
+    const err = checkList(box.tiles, preview, OCC.ROAD);
+    if (err) return fail(err, null, { preview });
+    let dv = -1, front = 0;
+    for (let v = 0; v < 2 && !front; v++) {
+      front = G.nearestNode(NET.ROAD, pointX(F, bays + 0.45, v + 0.5), pointZ(F, bays + 0.45, v + 0.5), TILE * 0.9, LVL.GROUND);
+      if (front && (net.nodes[front].station || net.nodes[front].depot)) front = 0;
+      if (front) dv = v;
+    }
+    if (!front) return fail(ERR.NEED_ROAD, null, { preview });
+    const fy = net.nodes[front].y;
+    const fl = levelList(box.tiles, fy, true);
+    if (!fl.ok) return fail(fl.error || ERR.INVALID, null, { preview });
+    pushSeg(preview, F, 0.5, dv + 0.5, bays + 0.5, dv + 0.5, fl.y, 8, 0);
+    for (let u = 0; u < bays; u++) preview.boxes.push(pointX(F, u + 0.5, 1.5 - dv), fl.y, pointZ(F, u + 0.5, 1.5 - dv), 12, 4, 12, cmd.angle);
+    const cost = sim.money.price(spec.base) + fl.cost;
+    if (cmd.dryRun) return ok({ cost, preview });
+    if (!sim.money.canAfford(cost)) return fail(ERR.NO_MONEY, null, { cost, preview });
+
+    levelList(box.tiles, fl.y, false);
+    const st = newStation(spec, box.tx, box.ty, box.w, box.h, 0, fl.y, cmd);
+    st.tiles = box.tiles; st.x = cmd.x; st.z = cmd.z; st.driveRow = dv;
+    st.free = true; st.angle = cmd.angle; st.ox = F.cx; st.oz = F.cz; st.fu = bays; st.fv = 2; st.own = [];
+    claimTiles(st.tiles, OCC.STATION, st.id);
+    const bv = 1 - dv, mk = (u, v) => {
+      const x = pointX(F, u + 0.5, v + 0.5), z = pointZ(F, u + 0.5, v + 0.5);
+      const n = G.newNode(NET.ROAD, Math.floor(x / TILE), Math.floor(z / TILE), fl.y, LVL.GROUND, OWNER.PLAYER, x, z);
+      n.free = true; n.station = st.id; n.y = fl.y;
+      st.own.push(n.id);
+      return n;
+    };
+    let ahead = 0;
+    for (let u = bays - 1; u >= 0; u--) {
+      const drive = mk(u, dv), bay = mk(u, bv), idx = bays - 1 - u;
+      bay.term = idx;
+      yardEdge(drive.id, bay.id);
+      if (ahead) yardEdge(drive.id, ahead);
+      if (u === bays - 1) st.access = drive.id;
+      ahead = drive.id;
+      st.terminals[idx] = { idx, node: bay.id, nodes: [], tile: -1, x: bay.x, y: fl.y, z: bay.z, heading: cmd.angle + (bv ? 1 : -1) * Math.PI / 2, lenM: BAY_LEN };
+    }
+    for (let k = 0; k < st.own.length; k++) { net.nodes[st.own[k]].y = fl.y; G.touchNode(st.own[k]); }
+    link(st.access, front, NET.ROAD);
+    sim.money.spend(LEDGER.CONSTRUCTION, cost);
+    ctx.changed(NET.ROAD, box.tx - 1, box.ty - 1, box.tx + box.w, box.ty + box.h);
+    stationsChanged(st.id, 'station:added');
+    return ok({ cost, preview, station: st.id });
+  }
+
+  /** Airport at any angle: the runway runs along `angle`. */
+  function buildAirportAngled(cmd, spec) {
+    const preview = emptyPreview(), a = spec.air;
+    const F = aframe(cmd.x, cmd.z, a.w, a.h, cmd.angle), box = frameTiles(F);
+    if (box.out) return fail(ERR.OUT_OF_BOUNDS, null, { preview });
+    const err = checkList(box.tiles, preview);
+    if (err) return fail(err, null, { preview });
+    const fl = levelList(box.tiles, undefined, true);
+    if (!fl.ok) return fail(fl.error || ERR.INVALID, null, { preview });
+    const u0 = (a.w - a.runway) / 2, rv = (a.h >> 2) + 0.5;
+    pushSeg(preview, F, u0, rv, u0 + a.runway, rv, fl.y, 20, 0);
+    preview.boxes.push(pointX(F, a.w / 2, a.h - 1.5), fl.y, pointZ(F, a.w / 2, a.h - 1.5), Math.min(a.w, 8) * TILE * 0.7, 8, TILE * 1.4, cmd.angle);
+    const cost = sim.money.price(spec.base) + fl.cost;
+    if (cmd.dryRun) return ok({ cost, preview });
+    if (!sim.money.canAfford(cost)) return fail(ERR.NO_MONEY, null, { cost, preview });
+
+    levelList(box.tiles, fl.y, false);
+    const st = newStation(spec, box.tx, box.ty, box.w, box.h, 0, fl.y, cmd);
+    st.tiles = box.tiles; st.x = cmd.x; st.z = cmd.z;
+    st.free = true; st.angle = cmd.angle; st.ox = F.cx; st.oz = F.cz; st.fu = a.w; st.fv = a.h; st.own = [];
+    claimTiles(st.tiles, OCC.STATION, st.id);
+    st.runway = { ax: pointX(F, u0, rv), az: pointZ(F, u0, rv), bx: pointX(F, u0 + a.runway, rv), bz: pointZ(F, u0 + a.runway, rv), y: fl.y, len: a.runway * TILE };
+    const gv = a.h - 2.5, nose = cmd.angle + Math.PI / 2;
+    for (let i = 0; i < a.gates; i++) {
+      const gu = a.w / 2 + (i - (a.gates - 1) / 2) * GATE_SPACING;
+      st.terminals.push({ idx: i, node: 0, nodes: [], tile: -1, x: pointX(F, gu, gv), y: fl.y, z: pointZ(F, gu, gv), heading: nose, lenM: GATE_LEN[a.size] });
+    }
+    sim.money.spend(LEDGER.CONSTRUCTION, cost);
+    stationsChanged(st.id, 'station:added');
+    return ok({ cost, preview, station: st.id });
+  }
+
   /** Road, tram and rail depots at any angle: the door faces along `angle` and joins the nearest way in front. */
   function buildDepotAngled(cmd, def) {
     const mode = def.mode, netId = mode === MODE.RAIL ? NET.RAIL : NET.ROAD;
@@ -584,7 +671,7 @@ export function createStations(ctx, B) {
     const preview = emptyPreview();
     const F = aframe(cmd.x, cmd.z, depth, 1, cmd.angle), box = frameTiles(F);
     if (box.out) return fail(ERR.OUT_OF_BOUNDS, null, { preview });
-    const err = checkList(box.tiles, preview);
+    const err = checkList(box.tiles, preview, netId === NET.RAIL ? OCC.RAIL : OCC.ROAD);
     if (err) return fail(err, null, { preview });
     const nx = pointX(F, depth - 0.5, 0.5), nz = pointZ(F, depth - 0.5, 0.5);
     let front = G.nearestNode(netId, pointX(F, depth + 0.45, 0.5), pointZ(F, depth + 0.45, 0.5), TILE * 0.9, LVL.GROUND);
@@ -604,7 +691,7 @@ export function createStations(ctx, B) {
       id, name: cleanName(cmd.name) || uniqueName(placeName(ctx0, cty, nearestTown(ctx0, cty)) + ' ' + DEPOT_WORD[mode], net.depots),
       mode, tx: box.tx, ty: box.ty, w: box.w, h: box.h, rot: Math.round(cmd.angle / (Math.PI / 2)) & 3, tiles: box.tiles, node: 0, tile: -1, station: 0,
       x: nx, y: fl.y, z: nz, heading: cmd.angle, year: state.calendar.year, maint: def.maint,
-      free: true, angle: cmd.angle, ox: F.cx, oz: F.cz, depth,
+      free: true, angle: cmd.angle, ox: F.cx, oz: F.cz, depth, fu: depth, fv: 1,
     };
     tableAdd(net.depots, d);
     net.maint[mode] += def.maint;
@@ -959,10 +1046,10 @@ export function createStations(ctx, B) {
     const tx = cmd.tx | 0, ty = cmd.ty | 0, rot = (cmd.rot | 0) & 3;
     if (state.calendar.year < spec.yearFrom) return fail(ERR.NOT_AVAILABLE);
     switch (spec.kind) {
-      case 'truck_station': return buildTruck(cmd, spec, tx, ty, rot);
+      case 'truck_station': return isAngled(cmd) ? buildTruckAngled(cmd, spec) : buildTruck(cmd, spec, tx, ty, rot);
       case 'train_station': return isAngled(cmd) ? buildTrainAngled(cmd, spec) : buildTrain(cmd, spec, tx, ty, rot);
       case 'harbour': return buildHarbour(cmd, spec, tx, ty, rot);
-      case 'airport': return buildAirport(cmd, spec, tx, ty, rot);
+      case 'airport': return isAngled(cmd) ? buildAirportAngled(cmd, spec) : buildAirport(cmd, spec, tx, ty, rot);
       default: return buildStop(cmd, spec, tx, ty);
     }
   }
@@ -1085,7 +1172,7 @@ export function createStations(ctx, B) {
   function extendStation(cmd) {
     const st = net.stations[cmd.station | 0];
     if (!st) return fail(ERR.NOT_FOUND);
-    if (st.free && (Number.isFinite(cmd.platforms) || Number.isFinite(cmd.length))) return fail(ERR.INVALID, 'An angled station cannot be extended: rebuild it at the new size');
+    if (st.free && (Number.isFinite(cmd.platforms) || Number.isFinite(cmd.length) || Number.isFinite(cmd.bays))) return fail(ERR.INVALID, 'An angled station cannot be extended: rebuild it at the new size');
     const cur = specOf(st);
     const atLeast = (v, c) => (Number.isFinite(v) ? Math.max(v, c) : c);
     const next = stationSpec(st.kind, {
@@ -1185,7 +1272,11 @@ export function createStations(ctx, B) {
     const roadside = st.kind === 'bus_stop' || st.kind === 'tram_stop';
     const ids = roadside ? tmpIds : ownedNodes(st.tiles, (n) => n.station === id, tmpIds);
     if (roadside) ids.length = 0;
-    if (st.free) { ids.length = 0; for (const t of st.terminals) for (const nid of t.nodes) if (net.nodes[nid]) ids.push(nid); }
+    if (st.free) {
+      ids.length = 0;
+      for (const t of st.terminals) for (const nid of t.nodes) if (net.nodes[nid]) ids.push(nid);
+      if (st.own) for (const nid of st.own) if (net.nodes[nid] && ids.indexOf(nid) < 0) ids.push(nid);
+    }
     const hang = edgesOf(ids);
     if (hang.busy) return { ok: false, error: ERR.IN_USE, cost: 0, key };
     const cost = hang.cost - Math.round(sim.money.price(specOf(st).base) * REFUND_FACTOR);

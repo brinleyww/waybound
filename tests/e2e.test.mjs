@@ -446,8 +446,8 @@ test('tools: stations are centred on the cursor, rotate, and show their catchmen
 });
 
 test('tools: placement turns toward a road or water until rotated by hand', () => {
-  const r = toolRig({ answers: { 'station.build': (cmd) => (cmd.kind === 'truck_station' && cmd.rot !== 2 ? fail(ERR.NEED_ROAD) : null) } });
-  r.tools.setTool('station', { kind: 'truck_station', bays: 3 });
+  const r = toolRig({ answers: { 'station.build': (cmd) => (cmd.kind === 'harbour' && cmd.rot !== 2 ? fail(ERR.NEED_WATER) : null) } });
+  r.tools.setTool('station', { kind: 'harbour' });
   r.move(20, 20); r.frame();
   assert.equal(r.tools.active.opts.rot, 2, 'the first rotation that works was adopted');
   assert.equal(r.last('tool:preview').ok, true);
@@ -456,7 +456,7 @@ test('tools: placement turns toward a road or water until rotated by hand', () =
 
   r.key('KeyT'); r.frame();
   assert.equal(r.tools.active.opts.rot, 3);
-  assert.equal(r.last('tool:preview').error, ERR.NEED_ROAD, 'a manual rotation is respected even when it fails');
+  assert.equal(r.last('tool:preview').error, ERR.NEED_WATER, 'a manual rotation is respected even when it fails');
 
   // Depots face a neighbouring road tile without any dry run.
   const n = r.sim.state.world.size;
