@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Waybound tools harness</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #10161a; color: #d8e2dc; font: 13px/1.4 system-ui, sans-serif; }
+    #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+    #bar { position: fixed; left: 8px; top: 8px; display: flex; flex-wrap: wrap; gap: 4px; max-width: 70%; }
+    #bar button { font: inherit; padding: 4px 8px; border: 1px solid #3a4a52; border-radius: 4px; background: #1d282e; color: inherit; cursor: pointer; }
+    #bar button.on { background: #e8b84a; color: #10161a; }
+    #info { position: fixed; right: 8px; top: 8px; width: 300px; padding: 8px; background: rgba(16, 22, 26, .85); border-radius: 4px; white-space: pre-wrap; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <!-- Development harness: the real tool controllers and input routing (src/tools) on a real sim,
+       with a flat top-down 2D stand-in for the 3D renderer. Open through tools/serve.mjs:
+       http://127.0.0.1:8080/tools/harness/tools.html   (?size=128&seed=3&year=1900)
+       Automated: node tools/smoke.mjs 9333 --serve 0 --path tools/harness/tools.html --wait-for "window.__harness" --script tools/harness/drive.js --screenshot out.png -->
+  <canvas id="view" tabindex="-1"></canvas>
+  <div id="bar"></div>
+  <div id="info"></div>
+  <script type="module">
+    import { Events, TILE, MODE, OCC, STATION_CARGO, heightAt } from '../../src/sim/core/index.js';
+    import { newGame } from '../../src/sim/index.js';
+    import { createTools, TOOL_IDS } from '../../src/tools/index.js';
+
+    const params = new URLSearchParams(location.search);
+    const canvas = document.getElementById('view'), g = canvas.getContext('2d');
+    const sim = newGame({ seed: Number(params.get('seed') || 3), options: { size: Number(params.get('size') || 128), townCount: 2, sandbox: true, startYear: Number(params.get('year') || 1900) } });
+    const st = sim.state, N = st.world.size;
+
+    // Top-down camera: `dist` metres of world fit the canvas height; yaw is ignored.
+    const rig = {
+      x: N * TILE / 2, z: N * TILE / 2, dist: N * TILE * 0.6, yaw: 0, pitch: 1.5, ver: 0, following: false, followFn: null,
+      scale() { return canvas.height / this.dist; },
+      setTarget(x, z) { this.x = x; this.z = z; this.ver++; },
+      panScreen(dx, dy) { const s = this.scale(); this.x -= dx / s; this.z -= dy / s; this.stop(); },
+      panLocal(dx, dz) { this.x += dx; this.z -= dz; this.stop(); },
+      rotate(d) { this.yaw += d; this.ver++; },
+      tilt() { this.ver++; },
+      zoom(f) { this.dist = Math.max(60, Math.min(N * TILE * 1.2, this.dist * f)); this.ver++; },
+      follow(fn) { this.followFn = fn; this.following = !!fn; },
+      stop() { this.followFn = null; this.following = false; this.ver++; },
+    };
+    const toScreen = (wx, wz) => [(wx - rig.x) * rig.scale() + canvas.width / 2, (wz - rig.z) * rig.scale() + canvas.height / 2];
+
+    const overlay = { ghost: null, valid: true, catchment: null };
+    const log = { toasts: [], windows: [], sounds: [], events: [] };
+    const app = {
+      bus: new Events(), settings: { edgeScroll: false }, sim,
+      core: {
+        rig,
+        pick: {
+          ground(cx, cy, out = {}) {
+            const r = canvas.getBoundingClientRect();
+            const wx = (cx - r.left - canvas.width / 2) / rig.scale() + rig.x, wz = (cy - r.top - canvas.height / 2) / rig.scale() + rig.z;
+            if (wx < 0 || wz < 0 || wx >= N * TILE || wz >= N * TILE) return null;
+            out.x = wx; out.z = wz; out.y = heightAt(st.world, wx, wz);
+            out.tx = Math.floor(wx / TILE); out.ty = Math.floor(wz / TILE);
+            out.vx = Math.round(wx / TILE); out.vy = Math.round(wz / TILE);
+            out.water = st.world.water[out.ty * N + out.tx] !== 0;
+            return out;
+          },
+        },
+      },
+      entities: {
+        setGhost(preview, valid) { overlay.ghost = preview; overlay.valid = valid !== false; },
+        setCatchment(spec) { overlay.catchment = spec; },
+        pick: () => null,
+        vehiclePos: () => false,
+      },
+      ui: {
+        isTyping: () => false,
+        toast(text, kind) { log.toasts.push([text, kind]); },
+        openWindow(kind) { log.windows.push(kind); },
+        closeWindow() {},
+        confirm: () => Promise.resolve(true),
+      },
+      audio: { unlock() {}, play(name) { log.sounds.push(name); } },
+      game: { quickSave() { log.windows.push('quicksave'); } },
+    };
+    let lastPreview = null;
+    app.bus.on('*', (name, payload) => {
+      if (name === 'tool:preview') lastPreview = payload; else log.events.push([name, payload && payload.id]);
+      if (name === 'tool:changed') paintBar();
+    });
+
+    const tools = createTools(app, { canvas });
+
+    const PRESETS = [
+      ['select', {}], ['road', { roadType: 'country' }], ['rail', { railType: 'rail' }], ['signal', { kind: 'block' }],
+      ['station', { kind: 'bus_stop' }], ['station', { kind: 'train_station', platforms: 2, length: 5, cargo: STATION_CARGO.PAX }],
+      ['station', { kind: 'harbour' }], ['depot', { mode: MODE.ROAD }], ['depot', { mode: MODE.RAIL }],
+      ['terraform', { op: 'raise', radius: 2 }], ['terraform', { op: 'level', radius: 2 }], ['bulldoze', {}], ['upgrade', { target: 'road', roadType: 'street_s' }],
+    ];
+    const bar = document.getElementById('bar');
+    const buttons = PRESETS.map(([id, opts]) => {
+      const b = document.createElement('button');
+      b.textContent = id + (opts.kind || opts.op ? ' ' + (opts.kind || opts.op) : opts.mode !== undefined ? ' ' + opts.mode : '');
+      b.onclick = () => tools.setTool(id, opts);
+      bar.appendChild(b);
+      return [b, id, opts];
+    });
+    function paintBar() {
+      const a = tools.active;
+      for (const [b, id, opts] of buttons) b.classList.toggle('on', a.id === id && Object.keys(opts).every((k) => a.opts[k] === opts[k]));
+    }
+    tools.attach(sim);
+    paintBar();
+
+    const OCC_COLOR = { [OCC.ROAD]: '#8d8a80', [OCC.RAIL]: '#5b4a3a', [OCC.CROSSING]: '#a08060', [OCC.STATION]: '#c9a13a', [OCC.DEPOT]: '#b0603a', [OCC.BUILDING]: '#b9b3a6', [OCC.INDUSTRY]: '#70587a' };
+    function tileRect(ti) { const [x, y] = toScreen((ti % N) * TILE, Math.floor(ti / N) * TILE); return [x, y, TILE * rig.scale() + 0.5]; }
+
+    function draw() {
+      const w = st.world, s = rig.scale();
+      g.fillStyle = '#10161a'; g.fillRect(0, 0, canvas.width, canvas.height);
+      const [ox, oy] = toScreen(0, 0);
+      const x0 = Math.max(0, Math.floor(-ox / (TILE * s))), x1 = Math.min(N - 1, Math.floor((canvas.width - ox) / (TILE * s)));
+      const y0 = Math.max(0, Math.floor(-oy / (TILE * s))), y1 = Math.min(N - 1, Math.floor((canvas.height - oy) / (TILE * s)));
+      for (let ty = y0; ty <= y1; ty++) {
+        for (let tx = x0; tx <= x1; tx++) {
+          const ti = ty * N + tx, hgt = w.heightV[ty * (N + 1) + tx];
+          const shade = Math.max(0, Math.min(1, (hgt + 5) / 60));
+          g.fillStyle = w.water[ti] ? '#2a5f86' : OCC_COLOR[w.occ[ti]] || (w.forest[ti] > 0 ? 'rgb(' + (40 + shade * 60 | 0) + ',' + (95 + shade * 70 | 0) + ',50)' : 'rgb(' + (80 + shade * 90 | 0) + ',' + (130 + shade * 70 | 0) + ',70)');
+          const r = tileRect(ti);
+          g.fillRect(r[0], r[1], r[2], r[2]);
+        }
+      }
+      g.lineWidth = Math.max(1, 3 * s);
+      for (const e of st.net.edges) {
+        if (!e) continue;
+        const a = st.net.nodes[e.a], b = st.net.nodes[e.b];
+        if (!a || !b) continue;
+        const p = toScreen((a.tx + 0.5) * TILE, (a.ty + 0.5) * TILE), q = toScreen((b.tx + 0.5) * TILE, (b.ty + 0.5) * TILE);
+        g.strokeStyle = e.net === 0 ? '#ecebe4' : '#2b2118';
+        g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]); g.stroke();
+      }
+      const c = overlay.catchment;
+      if (c && typeof c === 'object') {
+        const p = toScreen((c.tx - c.radius) * TILE, (c.ty - c.radius) * TILE);
+        g.strokeStyle = '#ffffff'; g.lineWidth = 1; g.setLineDash([4, 4]);
+        g.strokeRect(p[0], p[1], (c.w + 2 * c.radius) * TILE * s, (c.h + 2 * c.radius) * TILE * s);
+        g.setLineDash([]);
+      }
+      const gh = overlay.ghost;
+      if (gh) {
+        g.fillStyle = overlay.valid ? 'rgba(90,230,120,.55)' : 'rgba(240,90,70,.55)';
+        for (const ti of gh.tiles || []) { const r = tileRect(ti); g.fillRect(r[0], r[1], r[2], r[2]); }
+        g.fillStyle = 'rgba(255,40,40,.8)';
+        for (const ti of gh.bad || []) { const r = tileRect(ti); g.fillRect(r[0], r[1], r[2], r[2]); }
+        const segs = gh.segs || [];
+        for (let i = 0; i + 7 < segs.length; i += 8) {
+          const p = toScreen(segs[i], segs[i + 2]), q = toScreen(segs[i + 3], segs[i + 5]);
+          g.strokeStyle = ['#ffffff', '#3b2a1a', '#ffd24a', '#7ad0ff'][segs[i + 7]] || '#ffffff';
+          g.lineWidth = Math.max(2, segs[i + 6] * s * 0.6);
+          g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]); g.stroke();
+        }
+        const boxes = gh.boxes || [];
+        g.strokeStyle = '#ffffff'; g.lineWidth = 2;
+        for (let i = 0; i + 6 < boxes.length; i += 7) {
+          const p = toScreen(boxes[i], boxes[i + 2]);
+          g.save(); g.translate(p[0], p[1]); g.rotate(boxes[i + 6]);
+          g.strokeRect(-boxes[i + 3] * s / 2, -boxes[i + 5] * s / 2, boxes[i + 3] * s, boxes[i + 5] * s);
+          g.restore();
+        }
+      }
+      const a = tools.active, p = lastPreview;
+      document.getElementById('info').textContent = 'tool: ' + a.id + ' ' + JSON.stringify(a.opts) + '\n'
+        + 'preview: ' + (p ? (p.ok ? 'ok' : 'NO ' + p.error) + ', cost ' + p.cost + (p.message ? '\n' + p.message : '') : '-') + '\n'
+        + 'money: ' + Math.round(st.company.money) + '   tick: ' + st.calendar.tick + (st.calendar.paused ? ' (paused)' : ' x' + st.calendar.speed) + '\n'
+        + 'last toast: ' + (log.toasts.length ? log.toasts[log.toasts.length - 1][0] : '-');
+    }
+
+    function resize() { canvas.width = innerWidth; canvas.height = innerHeight; rig.ver++; }
+    addEventListener('resize', resize);
+    resize();
+
+    let last = performance.now(), frames = 0;
+    function frame(t) {
+      requestAnimationFrame(frame);
+      const dt = Math.min(0.25, (t - last) / 1000);
+      last = t;
+      sim.tick(dt);
+      tools.update(dt);
+      draw();
+      frames++;
+    }
+    requestAnimationFrame(frame);
+
+    window.__harness = { sim, tools, app, rig, log, overlay, canvas, toScreen, get preview() { return lastPreview; }, get frames() { return frames; }, TOOL_IDS };
+  </script>
+</body>
+</html>

@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>render-core harness</title>
+<!--
+  Development page for src/render/core only: runs the renderer core on a stand-in landscape, without the
+  rest of the game. Not linked from the game.
+    ?size=192|256|384  ?climate=0|1|2  ?quality=auto|low|medium|high  ?layer=<LAYERS id>  ?grid=1
+    ?cam=x,z,dist,yaw,pitch   ?real=1 (use the real world generator instead of the stand-in)
+  Mouse: left drag pans, right drag orbits, wheel zooms. Keys 1-8 pick a data layer, T terraforms under the cursor.
+-->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #10161a; }
+  #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  #hud { position: fixed; left: 8px; top: 8px; font: 12px/1.4 ui-monospace, Consolas, monospace; color: #fff; background: rgba(0,0,0,.5); padding: 6px 8px; white-space: pre; pointer-events: none; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/" } }
+</script>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="hud"></div>
+<script type="module">
+import { createRenderCore } from '../index.js';
+import { Events } from '../../../sim/core/events.js';
+import { LAYERS, TILE } from '../../../sim/core/constants.js';
+import { markVertexDirty } from '../../../sim/core/grid.js';
+import { makeFakeSim } from './fakeworld.js';
+
+const q = new URLSearchParams(location.search);
+const canvas = document.getElementById('view'), hud = document.getElementById('hud');
+const app = { bus: new Events(), settings: { quality: q.get('quality') || 'auto' }, sim: null };
+const h = window.__h = { ready: false, error: null, app, frames: 0 };
+
+try {
+  const core = app.core = h.core = createRenderCore(app, { canvas });
+  let sim;
+  if (q.get('real') === '1') {
+    const { newGame } = await import('../../../sim/index.js');
+    sim = newGame({ options: { size: Number(q.get('size')) || 192, climate: Number(q.get('climate')) || 0, seed: Number(q.get('seed')) || 7 } });
+  } else {
+    sim = makeFakeSim({ size: Number(q.get('size')) || 192, climate: Number(q.get('climate')) || 0, seed: Number(q.get('seed')) || 7 });
+  }
+  app.sim = h.sim = sim;
+  core.attach(sim);
+  const town = sim.town || sim.state.towns.find(Boolean) || { tx: sim.state.world.size / 2, ty: sim.state.world.size / 2 };
+  core.rig.setTarget((town.tx + 0.5) * TILE, (town.ty + 0.5) * TILE, true);
+  if (q.get('cam')) {
+    const c = q.get('cam').split(',').map(Number);
+    core.rig.setState({ x: c[0], z: c[1], dist: c[2], yaw: c[3], pitch: c[4] });
+  }
+  if (q.get('layer')) core.layers.set(q.get('layer'));
+  if (q.get('grid') === '1') app.bus.emit('tool:changed', { id: 'road', opts: {} });
+
+  // Minimal input, enough to look around by hand.
+  let drag = 0, lx = 0, ly = 0, mx = 0, my = 0;
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  canvas.addEventListener('pointerdown', (e) => { drag = e.button === 2 ? 2 : 1; lx = e.clientX; ly = e.clientY; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener('pointerup', () => { drag = 0; });
+  canvas.addEventListener('pointermove', (e) => {
+    mx = e.clientX; my = e.clientY;
+    const dx = e.clientX - lx, dy = e.clientY - ly; lx = e.clientX; ly = e.clientY;
+    if (drag === 1) core.rig.panScreen(dx, dy);
+    else if (drag === 2) { core.rig.rotate(-dx * 0.005); core.rig.tilt(dy * 0.005); }
+  });
+  canvas.addEventListener('wheel', (e) => { e.preventDefault(); core.rig.zoom(Math.exp(e.deltaY * 0.0016), e.clientX, e.clientY); }, { passive: false });
+  window.addEventListener('resize', () => core.resize());
+  window.addEventListener('keydown', (e) => {
+    if (e.key >= '1' && e.key <= '8') core.layers.set(LAYERS[Number(e.key) - 1]);
+    if (e.key === 't') h.raise(mx, my, 3);
+    if (e.key === 'g') app.bus.emit('tool:changed', { id: h.grid ? 'select' : 'road', opts: {} }), h.grid = !h.grid;
+  });
+
+  /** Raise the terrain around the picked vertex the way a terraform command would (state edit + dirty marks). */
+  h.raise = (clientX, clientY, amount) => {
+    const hit = core.pick.ground(clientX, clientY);
+    if (!hit) return null;
+    const w = sim.state.world, s = w.size + 1;
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const vx = hit.vx + dx, vy = hit.vy + dy;
+        if (vx < 0 || vy < 0 || vx > w.size || vy > w.size || dx * dx + dy * dy > 5) continue;
+        w.heightV[vy * s + vx] += amount;
+        markVertexDirty(sim.state, vx, vy);
+      }
+    }
+    sim.state.ver.terrain++;
+    return hit;
+  };
+  h.stats = () => Object.assign({ ready: core.ready, frames: h.frames, mode: core.quality.mode, settings: Object.assign({}, core.quality.settings) }, core.stats);
+
+  let last = performance.now(), hudT = 0;
+  function frame(t) {
+    requestAnimationFrame(frame);
+    const dt = Math.min(0.25, Math.max(0, (t - last) / 1000)); last = t;
+    core.update(dt);
+    core.render();
+    h.frames++;
+    if (core.ready) h.ready = true;
+    hudT += dt;
+    if (hudT > 0.5) {
+      hudT = 0;
+      const s = core.stats;
+      hud.textContent = `${s.fps.toFixed(0)} fps  ${s.frameMs.toFixed(1)} ms  cpu ${s.cpuMs.toFixed(2)} ms\n${s.drawCalls} calls  ${(s.triangles / 1000).toFixed(0)}k tris  ${s.trees} trees\n${s.tier} (${core.quality.mode})  pr ${s.pixelRatio}  dd ${s.drawDistance.toFixed(0)}  chunks ${s.chunksVisible}\nlayer ${core.layers.current}  ${s.gpu}`;
+    }
+  }
+  requestAnimationFrame(frame);
+} catch (e) {
+  h.error = String((e && e.stack) || e);
+  console.error(e);
+}
+</script>
+</body>
+</html>

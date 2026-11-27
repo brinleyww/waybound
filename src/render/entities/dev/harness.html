@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>render-entities harness</title>
+<!--
+  Development page for src/render/entities only: the real render core and entity renderer on a real
+  generated world, with a hand-built network and a fake vehicle feed (every BODY style in every era).
+  Not linked from the game.
+    ?size=128  ?seed=7  ?climate=0|1|2  ?year=1950  ?quality=low|medium|high
+    ?show=town|rail|stations|road|tram|railv|water|air|ghost|lines|flows|catchment   what the camera looks at
+-->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #10161a; }
+  #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  #hud { position: fixed; left: 8px; top: 8px; font: 12px/1.4 ui-monospace, Consolas, monospace; color: #fff; background: rgba(0,0,0,.5); padding: 6px 8px; white-space: pre; pointer-events: none; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/" } }
+</script>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="hud"></div>
+<script type="module" src="./harness.js"></script>
+</body>
+</html>
