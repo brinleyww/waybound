@@ -360,10 +360,32 @@ export function createPlaceTool(ctx, id) {
     }
   }
 
+  /** Train stations and road, tram and rail depots stand at any angle. */
+  function angled() {
+    if (id === 'depot') { const m = ctx.opts.mode | 0; return m === MODE.ROAD || m === MODE.TRAM || m === MODE.RAIL; }
+    return stationKind() === 'train_station';
+  }
+  /** Angle in radians: the player's (T turns by 15 degrees), or lined up with the nearest road or track. */
+  function autoAngle() {
+    const h = ctx.hover, api = ctx.sim.api.network, nodes = ctx.sim.state.net.nodes, edges = ctx.sim.state.net.edges;
+    if (id === 'depot') {
+      const netId = (ctx.opts.mode | 0) === MODE.RAIL ? NET.RAIL : NET.ROAD;
+      const n = api.nearestNode ? nodes[api.nearestNode(netId, h.x, h.z, 40)] : null;
+      return n && Math.hypot(n.x - h.x, n.z - h.z) > 1 ? Math.atan2(n.z - h.z, n.x - h.x) : 0;
+    }
+    const near = api.nearestEdge ? api.nearestEdge(NET.RAIL, h.x, h.z, 90) : null, e = near && edges[near.edge];
+    return e ? Math.atan2(nodes[e.b].z - nodes[e.a].z, nodes[e.b].x - nodes[e.a].x) : 0;
+  }
+  function angle() { return manualRot ? (ctx.opts.angle | 0) * Math.PI / 180 : autoAngle(); }
+
   function build(rot) {
     const o = ctx.opts;
     locate(rot);
-    if (id === 'depot') return { type: 'depot.build', mode: o.mode | 0, tx: ox, ty: oy, rot };
+    if (id === 'depot') {
+      const c = { type: 'depot.build', mode: o.mode | 0, tx: ox, ty: oy, rot };
+      if (angled()) { c.x = ctx.hover.x; c.z = ctx.hover.z; c.angle = angle(); }
+      return c;
+    }
     const kind = stationKind(), def = STATION_TYPES[kind];
     const c = { type: 'station.build', kind, tx: ox, ty: oy, rot };
     if (ROADSIDE[kind]) { c.x = ctx.hover.x; c.z = ctx.hover.z; }
@@ -373,6 +395,7 @@ export function createPlaceTool(ctx, id) {
       c.platforms = clamp(o.platforms | 0 || 1, def.platforms[0], def.platforms[1]);
       c.length = def.lengths.includes(o.length) ? o.length : def.lengths[0];
       c.terminus = !!o.terminus;
+      c.x = ctx.hover.x; c.z = ctx.hover.z; c.angle = angle();
     } else if (kind === 'truck_station') {
       c.bays = clamp(o.bays | 0 || def.bays[0], def.bays[0], def.bays[1]);
     } else if (kind === 'harbour') {
@@ -414,16 +437,23 @@ export function createPlaceTool(ctx, id) {
     leave() { tool.afterPreview(null); },
     hoverChanged(tileChanged) {
       // Roadside stops snap by distance inside the tile, so they follow every move.
-      if (tileChanged || (id === 'station' && ROADSIDE[stationKind()])) ctx.invalidate();
+      if (tileChanged || angled() || (id === 'station' && ROADSIDE[stationKind()])) ctx.invalidate();
     },
 
     rotate() {
+      if (angled()) {
+        const base = manualRot ? ctx.opts.angle | 0 : Math.round(autoAngle() * 180 / Math.PI / 15) * 15;
+        manualRot = true;
+        ctx.setOption('angle', (((base + 15) % 360) + 360) % 360);
+        return;
+      }
       manualRot = true;
       ctx.setOption('rot', ((ctx.opts.rot | 0) + 1) & 3);
     },
 
     preview() {
       if (!ctx.hover.valid) return null;
+      if (angled()) { const c = build(ctx.opts.rot & 3); return { cmd: c, result: ctx.dry(c) }; }
       const want = ctx.opts.rot & 3;
       let rot = manualRot ? want : facingRot(want);
       let cmd = build(rot), result = ctx.dry(cmd);

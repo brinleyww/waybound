@@ -8,7 +8,7 @@ import {
   TILE, NET, LVL, OCC, TFLAG, OWNER, MODE, LEDGER, ERR, WATER, HEIGHT_STEP, TERRAFORM_MAX_STEP, NAV_MIN_DEPTH,
   STATION_TYPES, STATION_CARGO, AIRPORT_SIZES, AIRPORT_CARGO_TERMINAL_COST, DEPOT_TYPES, REFUND_FACTOR,
   ROAD_TYPE, RAIL_TYPE, TRAM,
-  ok, fail, allocId, tableAdd, tableRemove, setOcc, clearOcc, inBuildBounds, isVertexLocked, markTileDirty,
+  heightAt, ok, fail, allocId, tableAdd, tableRemove, setOcc, clearOcc, inBuildBounds, isVertexLocked, markTileDirty,
   DX4, DY4, dirTurn, dirHeading, chebyshev,
 } from '../core/index.js';
 import { PART, CLEARANCE, frame, dims, emptyPreview, clampInt } from './util.js';
@@ -451,7 +451,7 @@ export function createStations(ctx, B) {
       let from = 0;
       if (occ === OCC.DEPOT) {
         const d = net.depots[world.occId[ti]];
-        if (d && d.rot === rot && d.node && net.nodes[d.node].edges.length === 0) from = d.node;
+        if (d && !d.free && d.rot === rot && d.node && net.nodes[d.node].edges.length === 0) from = d.node;
       } else if (occ === OCC.STATION && n.net === NET.ROAD) {
         const st = net.stations[world.occId[ti]];
         if (st && st.kind === 'truck_station' && st.rot === rot && st.access && !hasLink(net.nodes[st.access])) from = st.access;
@@ -477,6 +477,147 @@ export function createStations(ctx, B) {
     else return false;
     if (st.terminus && out === st.rot * 2) return false;
     return dirTurn(dirOut, out) <= 1;
+  }
+
+  // ------------------------------------------------------------------ any-angle sites
+  // A site given with a world point and an angle (radians) is not tied to the tile grid: its frame
+  // is a rotated rectangle, its tiles are whatever the rectangle covers, its nodes carry real positions.
+  const isAngled = (cmd) => Number.isFinite(cmd.angle) && Number.isFinite(cmd.x) && Number.isFinite(cmd.z);
+  /** Frame of a U x V tile rectangle centred on (x, z), U along `angle`. */
+  function aframe(x, z, U, V, angle) {
+    const fx = Math.cos(angle), fy = Math.sin(angle), sx = -fy, sy = fx;
+    return { fx, fy, sx, sy, ox: 0, oy: 0, cx: x - (fx * U + sx * V) * TILE * 0.5, cz: z - (fy * U + sy * V) * TILE * 0.5, U, V, angle };
+  }
+  /** Tiles a frame covers, with their bounding box. Out-of-map samples give -1 once. */
+  function frameTiles(F) {
+    const seen = new Set(), tiles = [];
+    let x0 = N, y0 = N, x1 = -1, y1 = -1, out = false;
+    for (let v = 0.25; v < F.V; v += 0.5) {
+      for (let u = 0.25; u < F.U; u += 0.5) {
+        const tx = Math.floor(pointX(F, u, v) / TILE), ty = Math.floor(pointZ(F, u, v) / TILE);
+        if (tx < 0 || ty < 0 || tx >= N || ty >= N) { out = true; continue; }
+        const ti = ty * N + tx;
+        if (seen.has(ti)) continue;
+        seen.add(ti); tiles.push(ti);
+        if (tx < x0) x0 = tx; if (ty < y0) y0 = ty; if (tx > x1) x1 = tx; if (ty > y1) y1 = ty;
+      }
+    }
+    return { tiles, out, tx: x0, ty: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+  }
+  function checkList(tiles, preview) {
+    let error = null;
+    for (let k = 0; k < tiles.length; k++) {
+      const ti = tiles[k], x = ti % N, y = (ti / N) | 0;
+      preview.tiles.push(ti);
+      let code = null;
+      if (!inBuildBounds(world, x, y)) code = ERR.OUT_OF_BOUNDS;
+      else if (world.water[ti] !== WATER.NONE) code = ERR.WATER;
+      else if (world.occ[ti] !== OCC.NONE || (world.tflags[ti] & (TFLAG.NO_BUILD | TFLAG.BRIDGE_ABOVE | TFLAG.TUNNEL_BELOW))) code = ERR.OCCUPIED;
+      if (code) { preview.bad.push(ti); error = error || code; }
+    }
+    return error;
+  }
+  /** Level the listed tiles to one height (their mean, or `want`). */
+  function levelList(tiles, want, dry) {
+    const S1 = N + 1, vis = [], ys = [], seen = new Set();
+    let sum = 0;
+    for (let k = 0; k < tiles.length; k++) sum += heightAt(world, (tiles[k] % N + 0.5) * TILE, (((tiles[k] / N) | 0) + 0.5) * TILE);
+    const y = Math.round((want === undefined ? sum / tiles.length : want) / HEIGHT_STEP) * HEIGHT_STEP;
+    for (let k = 0; k < tiles.length; k++) {
+      const tx = tiles[k] % N, ty = (tiles[k] / N) | 0;
+      for (let c = 0; c < 4; c++) {
+        const vx = tx + (c & 1), vy = ty + (c >> 1), vi = vy * S1 + vx;
+        if (seen.has(vi)) continue;
+        seen.add(vi);
+        if (isVertexLocked(world, vx, vy)) continue;
+        vis.push(vi); ys.push(y);
+      }
+    }
+    if (!dry) ctx.selfTerrain = true;
+    const r = sim.api.world.setVertexHeights(vis, ys, { dryRun: !!dry, force: true });
+    if (!dry) ctx.selfTerrain = false;
+    return { ok: r.ok, error: r.error, cost: r.cost || 0, y };
+  }
+
+  function buildTrainAngled(cmd, spec) {
+    const preview = emptyPreview(), P = spec.platforms, L = spec.length;
+    const F = aframe(cmd.x, cmd.z, L, P + 1, cmd.angle), box = frameTiles(F);
+    if (box.out) return fail(ERR.OUT_OF_BOUNDS, null, { preview });
+    const err = checkList(box.tiles, preview);
+    if (err) return fail(err, null, { preview });
+    const fl = levelList(box.tiles, undefined, true);
+    if (!fl.ok) return fail(fl.error || ERR.INVALID, null, { preview });
+    for (let v = 0; v < P; v++) pushSeg(preview, F, 0.5, v + 0.5, L - 0.5, v + 0.5, fl.y, 4, 1);
+    preview.boxes.push(pointX(F, L / 2, P + 0.5), fl.y, pointZ(F, L / 2, P + 0.5), Math.min(L, 6) * TILE * 0.8, 7, TILE * 0.7, cmd.angle);
+    const cost = sim.money.price(spec.base) + fl.cost;
+    if (cmd.dryRun) return ok({ cost, preview });
+    if (!sim.money.canAfford(cost)) return fail(ERR.NO_MONEY, null, { cost, preview });
+
+    levelList(box.tiles, fl.y, false);
+    const st = newStation(spec, box.tx, box.ty, box.w, box.h, 0, fl.y, cmd);
+    st.tiles = box.tiles; st.x = cmd.x; st.z = cmd.z;
+    st.free = true; st.angle = cmd.angle; st.ox = F.cx; st.oz = F.cz;
+    for (let v = 0; v < P; v++) {
+      const ids = [];
+      for (let u = 0; u < L; u++) {
+        const x = pointX(F, u + 0.5, v + 0.5), z = pointZ(F, u + 0.5, v + 0.5);
+        const n = G.newNode(NET.RAIL, Math.floor(x / TILE), Math.floor(z / TILE), fl.y, LVL.GROUND, OWNER.PLAYER, x, z);
+        n.free = true; n.station = st.id; n.term = v;
+        G.claimGround(n);
+        if (u) G.newEdge({ net: NET.RAIL, a: ids[u - 1], b: n.id, type: RAIL_TYPE.STANDARD, part: PART.STATION });
+        ids.push(n.id);
+      }
+      for (let u = 0; u < L; u++) { net.nodes[ids[u]].y = fl.y; G.touchNode(ids[u]); }
+      st.terminals.push({ idx: v, node: ids[L - 1], nodes: ids, tile: -1, x: pointX(F, L / 2, v + 0.5), y: fl.y, z: pointZ(F, L / 2, v + 0.5), heading: cmd.angle, lenM: L * TILE });
+    }
+    claimTiles(st.tiles, OCC.STATION, st.id);
+    sim.money.spend(LEDGER.CONSTRUCTION, cost);
+    ctx.changed(NET.RAIL, box.tx - 1, box.ty - 1, box.tx + box.w, box.ty + box.h);
+    stationsChanged(st.id, 'station:added');
+    return ok({ cost, preview, station: st.id });
+  }
+
+  /** Road, tram and rail depots at any angle: the door faces along `angle` and joins the nearest way in front. */
+  function buildDepotAngled(cmd, def) {
+    const mode = def.mode, netId = mode === MODE.RAIL ? NET.RAIL : NET.ROAD;
+    const depth = netId === NET.RAIL ? 2 : 1;
+    const preview = emptyPreview();
+    const F = aframe(cmd.x, cmd.z, depth, 1, cmd.angle), box = frameTiles(F);
+    if (box.out) return fail(ERR.OUT_OF_BOUNDS, null, { preview });
+    const err = checkList(box.tiles, preview);
+    if (err) return fail(err, null, { preview });
+    const nx = pointX(F, depth - 0.5, 0.5), nz = pointZ(F, depth - 0.5, 0.5);
+    let front = G.nearestNode(netId, pointX(F, depth + 0.45, 0.5), pointZ(F, depth + 0.45, 0.5), TILE * 0.9, LVL.GROUND);
+    if (front && (net.nodes[front].station || net.nodes[front].depot)) front = 0;
+    const fl = levelList(box.tiles, front ? net.nodes[front].y : undefined, true);
+    if (!fl.ok) return fail(fl.error || ERR.INVALID, null, { preview });
+    preview.boxes.push(cmd.x, fl.y, cmd.z, depth * TILE * 0.85, 6, TILE * 0.85, cmd.angle);
+    if (front) preview.segs.push(nx, fl.y, nz, net.nodes[front].x, net.nodes[front].y, net.nodes[front].z, 4, netId === NET.RAIL ? 1 : 0);
+    const cost = sim.money.price(def.cost) + fl.cost;
+    if (cmd.dryRun) return ok({ cost, preview, joins: front });
+    if (!sim.money.canAfford(cost)) return fail(ERR.NO_MONEY, null, { cost, preview });
+
+    levelList(box.tiles, fl.y, false);
+    const id = allocId(state, 'depot');
+    const ctx0 = Math.floor(cmd.x / TILE), cty = Math.floor(cmd.z / TILE);
+    const d = {
+      id, name: cleanName(cmd.name) || uniqueName(placeName(ctx0, cty, nearestTown(ctx0, cty)) + ' ' + DEPOT_WORD[mode], net.depots),
+      mode, tx: box.tx, ty: box.ty, w: box.w, h: box.h, rot: Math.round(cmd.angle / (Math.PI / 2)) & 3, tiles: box.tiles, node: 0, tile: -1, station: 0,
+      x: nx, y: fl.y, z: nz, heading: cmd.angle, year: state.calendar.year, maint: def.maint,
+      free: true, angle: cmd.angle, ox: F.cx, oz: F.cz, depth,
+    };
+    tableAdd(net.depots, d);
+    net.maint[mode] += def.maint;
+    claimTiles(d.tiles, OCC.DEPOT, id);
+    const n = G.newNode(netId, Math.floor(nx / TILE), Math.floor(nz / TILE), fl.y, LVL.GROUND, OWNER.PLAYER, nx, nz);
+    n.free = true; n.depot = id; n.y = fl.y;
+    d.node = n.id;
+    if (front) link(n.id, front, netId);
+    ctx.changed(netId, box.tx - 1, box.ty - 1, box.tx + box.w, box.ty + box.h);
+    sim.money.spend(LEDGER.CONSTRUCTION, cost);
+    state.ver.depots++;
+    sim.emit('depot:added', { id });
+    return ok({ cost, preview, depot: id });
   }
 
   // ------------------------------------------------------------------ station records
@@ -813,12 +954,13 @@ export function createStations(ctx, B) {
   // ------------------------------------------------------------------ station commands
   function buildStation(cmd) {
     const spec = stationSpec(cmd.kind, cmd);
+    if (spec && isAngled(cmd) && !Number.isFinite(cmd.tx)) { cmd = Object.assign({}, cmd, { tx: Math.floor(cmd.x / TILE), ty: Math.floor(cmd.z / TILE) }); }
     if (!spec || !Number.isFinite(cmd.tx) || !Number.isFinite(cmd.ty)) return fail(ERR.BAD_ARGS);
     const tx = cmd.tx | 0, ty = cmd.ty | 0, rot = (cmd.rot | 0) & 3;
     if (state.calendar.year < spec.yearFrom) return fail(ERR.NOT_AVAILABLE);
     switch (spec.kind) {
       case 'truck_station': return buildTruck(cmd, spec, tx, ty, rot);
-      case 'train_station': return buildTrain(cmd, spec, tx, ty, rot);
+      case 'train_station': return isAngled(cmd) ? buildTrainAngled(cmd, spec) : buildTrain(cmd, spec, tx, ty, rot);
       case 'harbour': return buildHarbour(cmd, spec, tx, ty, rot);
       case 'airport': return buildAirport(cmd, spec, tx, ty, rot);
       default: return buildStop(cmd, spec, tx, ty);
@@ -943,6 +1085,7 @@ export function createStations(ctx, B) {
   function extendStation(cmd) {
     const st = net.stations[cmd.station | 0];
     if (!st) return fail(ERR.NOT_FOUND);
+    if (st.free && (Number.isFinite(cmd.platforms) || Number.isFinite(cmd.length))) return fail(ERR.INVALID, 'An angled station cannot be extended: rebuild it at the new size');
     const cur = specOf(st);
     const atLeast = (v, c) => (Number.isFinite(v) ? Math.max(v, c) : c);
     const next = stationSpec(st.kind, {
@@ -1042,6 +1185,7 @@ export function createStations(ctx, B) {
     const roadside = st.kind === 'bus_stop' || st.kind === 'tram_stop';
     const ids = roadside ? tmpIds : ownedNodes(st.tiles, (n) => n.station === id, tmpIds);
     if (roadside) ids.length = 0;
+    if (st.free) { ids.length = 0; for (const t of st.terminals) for (const nid of t.nodes) if (net.nodes[nid]) ids.push(nid); }
     const hang = edgesOf(ids);
     if (hang.busy) return { ok: false, error: ERR.IN_USE, cost: 0, key };
     const cost = hang.cost - Math.round(sim.money.price(specOf(st).base) * REFUND_FACTOR);
@@ -1087,8 +1231,10 @@ export function createStations(ctx, B) {
 
   function buildDepot(cmd) {
     const def = Number.isInteger(cmd.mode) ? DEPOT_TYPES[cmd.mode] : null;
-    if (!def || !Number.isFinite(cmd.tx) || !Number.isFinite(cmd.ty)) return fail(ERR.BAD_ARGS);
+    if (!def) return fail(ERR.BAD_ARGS);
     if (state.calendar.year < def.yearFrom) return fail(ERR.NOT_AVAILABLE);
+    if (isAngled(cmd) && (def.mode === MODE.ROAD || def.mode === MODE.TRAM || def.mode === MODE.RAIL)) return buildDepotAngled(cmd, def);
+    if (!Number.isFinite(cmd.tx) || !Number.isFinite(cmd.ty)) return fail(ERR.BAD_ARGS);
     const mode = def.mode, tx = cmd.tx | 0, ty = cmd.ty | 0, rot = (cmd.rot | 0) & 3, dir = rot * 2;
     const { w, h } = depotDims(def, rot), F = frame(tx, ty, w, h, rot), depth = rot & 1 ? h : w;
     const preview = emptyPreview();

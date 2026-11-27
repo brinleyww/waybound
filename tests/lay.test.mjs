@@ -217,3 +217,36 @@ test('whole game: a curved free-form road joins two towns and buses earn on it',
   assert.ok(st.econ.delivered[CARGO_ID.PAX] > 0, 'passengers arrived over the curved road');
   assert.ok(ledgerSum(st, LEDGER.INCOME_ROAD) > 0);
 });
+
+test('any-angle train station and depot: platforms at 30 degrees, track joins both, a path runs through', () => {
+  const sim = rig(), net = sim.state.net, api = sim.api.network;
+  const ang = Math.PI / 6;
+  const dry = sim.exec({ type: 'station.build', kind: 'train_station', x: 500, z: 500, angle: ang, platforms: 2, length: 10, dryRun: true });
+  assert.equal(dry.ok, true, dry.message || dry.error);
+  assert.equal(live(net.stations), 0);
+  const r = sim.exec({ type: 'station.build', kind: 'train_station', x: 500, z: 500, angle: ang, platforms: 2, length: 10 });
+  assert.equal(r.ok, true, r.message || r.error);
+  const st = net.stations[r.station];
+  assert.equal(st.terminals.length, 2);
+  const t = st.terminals[0], a = net.nodes[t.nodes[0]], b = net.nodes[t.nodes[9]];
+  assert.ok(Math.abs(Math.atan2(b.z - a.z, b.x - a.x) - ang) < 1e-6, 'the platform runs along the asked angle');
+  assert.ok(Math.abs(Math.hypot(b.x - a.x, b.z - a.z) - 9 * TILE) < 1e-6);
+  assert.ok(st.tiles.length > 20 && st.tiles.every((ti) => sim.state.world.occ[ti] !== 0));
+  // Track continues out of the platform end in a smooth curve.
+  const out = sim.exec({ type: 'rail.lay', from: [b.x + 2, b.z + 1], to: [b.x + 200, b.z + 40], railType: 'rail' });
+  assert.equal(out.ok, true, out.message || out.error);
+  assert.equal(out.startNode, b.id);
+  assert.ok(api.findPath(MODE.RAIL, a.id, out.endNode), 'a train can leave the platform onto the new track');
+  // A depot whose door faces the end of that track joins it.
+  const end = net.nodes[out.endNode], h = out.endHeading;
+  const dep = sim.exec({ type: 'depot.build', mode: MODE.RAIL, x: end.x + Math.cos(h) * 28, z: end.z + Math.sin(h) * 28, angle: h + Math.PI });
+  assert.equal(dep.ok, true, dep.message || dep.error);
+  const d = net.depots[dep.depot];
+  assert.ok(api.findPath(MODE.RAIL, d.node, a.id), 'depot to platform');
+  assert.equal(sim.exec({ type: 'station.extend', station: st.id, length: 15 }).ok, false);
+  const before = live(net.nodes);
+  assert.equal(sim.exec({ type: 'station.remove', station: st.id }).ok, true);
+  assert.equal(live(net.nodes), before - 20);
+  assert.ok(st.tiles.every((ti) => sim.state.world.occ[ti] !== 3 || sim.state.world.occId[ti] !== st.id));
+  assert.equal(sim.exec({ type: 'depot.remove', depot: d.id }).ok, true);
+});

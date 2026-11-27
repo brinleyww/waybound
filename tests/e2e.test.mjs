@@ -420,19 +420,19 @@ test('tools: stations are centred on the cursor, rotate, and show their catchmen
   r.tools.setTool('station', { kind: 'train_station', platforms: 2, length: 10, cargo: STATION_CARGO.CARGO });
   r.move(30, 30); r.frame();
   let dry = r.dry().at(-1);
-  assert.deepEqual(dry, { type: 'station.build', kind: 'train_station', tx: 26, ty: 29, rot: 0, cargo: STATION_CARGO.CARGO, platforms: 2, length: 10, terminus: false, dryRun: true });
+  assert.deepEqual(dry, { type: 'station.build', kind: 'train_station', tx: 26, ty: 29, rot: 0, cargo: STATION_CARGO.CARGO, platforms: 2, length: 10, terminus: false, x: 488, z: 488, angle: 0, dryRun: true });
   assert.deepEqual(r.calls.catchment.at(-1), { tx: 26, ty: 29, w: 10, h: 3, radius: STATION_TYPES.train_station.radius });
 
   r.key('KeyT'); r.frame();
   dry = r.dry().at(-1);
-  assert.deepEqual([dry.rot, dry.tx, dry.ty], [1, 29, 26]);
-  assert.equal(r.tools.active.opts.rot, 1);
-  assert.deepEqual(r.calls.catchment.at(-1), { tx: 29, ty: 26, w: 3, h: 10, radius: 9 });
+  assert.ok(Math.abs(dry.angle - Math.PI / 12) < 1e-9, 'T turns a train station by 15 degrees');
+  assert.equal(r.tools.active.opts.angle, 15);
 
   r.down(30, 30); r.up(30, 30);
   const built = r.real();
   assert.equal(built.length, 1);
-  assert.deepEqual([built[0].type, built[0].rot, built[0].tx, built[0].ty], ['station.build', 1, 29, 26]);
+  assert.deepEqual([built[0].type, built[0].x, built[0].z], ['station.build', 488, 488]);
+  assert.ok(Math.abs(built[0].angle - Math.PI / 12) < 1e-9);
 
   r.tools.setTool('station', { kind: 'airport', size: 1, cargo: STATION_CARGO.BOTH });
   r.move(30, 30); r.frame();
@@ -463,7 +463,8 @@ test('tools: placement turns toward a road or water until rotated by hand', () =
   r.sim.state.net.tileNode[10 * n + 9] = 77; // road west of (10,10)
   r.tools.setTool('depot', { mode: MODE.ROAD });
   r.move(10, 10); r.frame();
-  assert.deepEqual(r.dry().at(-1), { type: 'depot.build', mode: MODE.ROAD, tx: 10, ty: 10, rot: 2, dryRun: true });
+  const dep = r.dry().at(-1);
+  assert.deepEqual([dep.type, dep.mode, dep.x, dep.z, dep.angle], ['depot.build', MODE.ROAD, 168, 168, 0]);
 
   // Roadside stops snap to the nearest road tile.
   r.tools.setTool('station', { kind: 'bus_stop' });

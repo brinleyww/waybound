@@ -27,6 +27,14 @@ export function siteFrame(tx, ty, w, h, rot, out) {
   out.U = rot & 1 ? h : w; out.V = rot & 1 ? w : h;
   return out;
 }
+/** Frame of a record: any-angle sites carry their own origin and angle. */
+export function frameOf(o, out) {
+  if (!o.free) return siteFrame(o.tx, o.ty, o.w, o.h, o.rot, out);
+  const c = Math.cos(o.angle), s = Math.sin(o.angle);
+  out.fx = c; out.fy = s; out.sx = -s; out.sy = c; out.cx = o.ox; out.cz = o.oz;
+  out.U = o.depth || o.lenTiles; out.V = o.depth ? 1 : o.terminals.length + 1;
+  return out;
+}
 /** World point -> local metres of a frame. */
 function localX(F, x, z) { return (x - F.cx) * F.fx + (z - F.cz) * F.fy; }
 function localZ(F, x, z) { return (x - F.cx) * F.sx + (z - F.cz) * F.sy; }
@@ -43,6 +51,16 @@ export function createStationModels(g, P, state) {
   function enter(tx, ty, w, h, rot, y) {
     siteFrame(tx, ty, w, h, rot, F);
     g.identity().translate(F.cx, y, F.cz).rotY(-rot * Math.PI / 2);
+    P.setDown(0);
+    g.detail(false);
+    return F;
+  }
+
+  /** Frame of a station or depot record: the tile rectangle, or the rotated one of an any-angle site. */
+  function enterOf(o) {
+    if (!o.free) return enter(o.tx, o.ty, o.w, o.h, o.rot, o.y);
+    frameOf(o, F);
+    g.identity().translate(F.cx, o.y, F.cz).rotY(-o.angle);
     P.setDown(0);
     g.detail(false);
     return F;
@@ -124,7 +142,7 @@ export function createStationModels(g, P, state) {
 
   // ------------------------------------------------------------------ train station
   function train(st) {
-    const f = enter(st.tx, st.ty, st.w, st.h, st.rot, st.y);
+    const f = enterOf(st);
     const era = eraOf(st.year), Lt = f.U, P_ = f.V - 1, L = Lt * T;
     const cargoOnly = st.cargo === STATION_CARGO.CARGO, both = st.cargo === STATION_CARGO.BOTH;
     const ph = era === 0 ? 0.55 : 0.95;
@@ -352,7 +370,7 @@ export function createStationModels(g, P, state) {
 
   // ------------------------------------------------------------------ depots
   function depot(d) {
-    const f = enter(d.tx, d.ty, d.w, d.h, d.rot, d.y);
+    const f = enterOf(d);
     const era = eraOf(d.year), old = era <= 1;
     const W = f.U * T, H = f.V * T;
     if (d.mode === MODE.ROAD || d.mode === MODE.TRAM) {
@@ -414,7 +432,7 @@ export function createStationModels(g, P, state) {
    * @returns {number} spots written
    */
   function pileSpots(st, out, max) {
-    siteFrame(st.tx, st.ty, st.w, st.h, st.rot, F);
+    frameOf(st, F);
     let n = 0;
     const put = (lx, ly, lz) => {
       if (n >= max) return;

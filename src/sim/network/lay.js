@@ -305,7 +305,12 @@ export function createLayer(ctx, B) {
     for (let i = 1; i < n - 1; i++) {
       if (kind[i] !== K_GROUND) continue;
       const ti = out.preview.tiles[i], occ = world.occ[ti];
-      if (occ !== OCC.NONE && occ !== OCC.ROAD && occ !== OCC.RAIL && occ !== OCC.CROSSING) { out.preview.bad.push(ti); bad(ERR.OCCUPIED); }
+      if (occ === OCC.NONE || occ === OCC.ROAD || occ === OCC.RAIL || occ === OCC.CROSSING) continue;
+      // Leaving a station or depot we start or end at: its own apron is not in the way.
+      const id = world.occId[ti];
+      if (occ === OCC.STATION && ((sN && sN.station === id) || (eN && eN.station === id))) continue;
+      if (occ === OCC.DEPOT && ((sN && sN.depot === id) || (eN && eN.depot === id))) continue;
+      out.preview.bad.push(ti); bad(ERR.OCCUPIED);
     }
     if (out.error) return out;
 
